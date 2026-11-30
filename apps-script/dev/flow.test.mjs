@@ -1401,3 +1401,11 @@ test('學生頁：點名已結束時收到 closeTime，畫面顯示中英並列�
   assert.match(html, /結束時間/);
   assert.match(html, /Closed at/);
 });
+
+test('老師頁有中英並列的簽到碼更新倒數', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /id="code-refresh"/);
+  assert.match(teacher, /簽到碼更新倒數 Code refresh countdown/);
+  assert.match(teacher, /Code refreshes in/);
+});

@@ -89,8 +89,9 @@
     }
     #qr { display: block; width: 100%; height: auto; image-rendering: pixelated; }
     #readout { text-align: center; }
-    #code, #countdown, #started { font-variant-numeric: tabular-nums; line-height: 1.05; }
+    #code, #code-refresh, #countdown, #started { font-variant-numeric: tabular-nums; line-height: 1.05; }
     #code { font-family: ui-monospace, monospace; font-size: clamp(2.25rem, 7vw, 5.6rem); font-weight: 750; letter-spacing: .06em; }
+    #code-refresh { color: var(--muted); font-size: clamp(1rem, 2.5vw, 1.5rem); font-weight: 600; margin: .35rem 0; }
     #countdown { font-size: clamp(2rem, 5vw, 4rem); font-weight: 650; margin: .5rem 0 0; }
     #started { font-size: clamp(1.1rem, 2.5vw, 1.75rem); font-weight: 650; margin: .5rem 0; }
     #attendance { font-size: clamp(1.1rem, 2.5vw, 1.75rem); font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -203,6 +204,7 @@
         </div>
         <div id="readout">
           <p id="code" aria-label="手動簽到碼 Manual check-in code"></p>
+          <p id="code-refresh" role="timer" aria-label="簽到碼更新倒數 Code refresh countdown" hidden></p>
           <p id="countdown" role="timer" aria-label="剩餘時間 Time left" hidden></p>
           <p id="started"></p>
           <p id="attendance"></p>
@@ -453,11 +455,21 @@
     }
 
     function updateClock() {
+      const estimatedNow = active ? active.serverNowMs + performance.now() - clockAt : 0;
+      const codeRefresh = byId('code-refresh');
+      const rotating = active?.status === 'open' && active.rotateSec > 0;
+      codeRefresh.hidden = !rotating;
+      if (rotating) {
+        const intervalMs = active.rotateSec * 1000;
+        const elapsedMs = Math.max(0, estimatedNow - active.openedAtMs);
+        const seconds = Math.ceil((intervalMs - elapsedMs % intervalMs) / 1000);
+        setBi(codeRefresh, '簽到碼 ' + seconds + ' 秒後更新', 'Code refreshes in ' + seconds + 's');
+      }
+
       const countdown = byId('countdown');
       const timed = active?.status === 'open' && active.durationMin > 0;
       countdown.hidden = !timed;
       if (!timed) return;
-      const estimatedNow = active.serverNowMs + performance.now() - clockAt;
       const seconds = Math.max(0, Math.ceil((active.closesAtMs - estimatedNow) / 1000));
       const display = String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
       if (countdown.textContent !== display) countdown.textContent = display;
