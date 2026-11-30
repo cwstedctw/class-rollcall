@@ -91,6 +91,7 @@
     #readout { text-align: center; }
     #code, #code-refresh, #countdown, #started { font-variant-numeric: tabular-nums; line-height: 1.05; }
     #code { font-family: ui-monospace, monospace; font-size: clamp(2.25rem, 7vw, 5.6rem); font-weight: 750; letter-spacing: .06em; }
+    #closed-roster-hint { color: var(--muted); font-size: .875rem; }
     #code-refresh { color: var(--muted); font-size: clamp(1rem, 2.5vw, 1.5rem); font-weight: 600; margin: .35rem 0; }
     #countdown { font-size: clamp(2rem, 5vw, 4rem); font-weight: 650; margin: .5rem 0 0; }
     #started { font-size: clamp(1.1rem, 2.5vw, 1.75rem); font-weight: 650; margin: .5rem 0; }
@@ -217,7 +218,7 @@
         <h3>點名已結束 <span class="en" lang="en">Roll call closed</span></h3>
         <p id="closed-attendance"></p>
         <p id="write-result" role="status"></p>
-        <p id="closed-roster-hint" style="color:#6b7280;font-size:0.875rem">如需手動補登或取消出席，請展開下方名單。
+        <p id="closed-roster-hint">如需手動補登或取消出席，請展開下方名單。
           <span class="en" lang="en">To mark or cancel attendance manually, expand the roster below.</span></p>
         <p id="write-error" class="problem" role="alert" hidden></p>
       </div>
@@ -463,7 +464,10 @@
         const intervalMs = active.rotateSec * 1000;
         const elapsedMs = Math.max(0, estimatedNow - active.openedAtMs);
         const seconds = Math.ceil((intervalMs - elapsedMs % intervalMs) / 1000);
-        setBi(codeRefresh, '簽到碼 ' + seconds + ' 秒後更新', 'Code refreshes in ' + seconds + 's');
+        const zh = '簽到碼 ' + seconds + ' 秒後更新';
+        const en = 'Code refreshes in ' + seconds + 's';
+        // 每 250 毫秒跑一次：字有變才重寫，跟「剩餘時間」同一套（螢幕閱讀器才不會一直被打斷）。
+        if (codeRefresh.textContent !== zh + ' ' + en) setBi(codeRefresh, zh, en);
       }
 
       const countdown = byId('countdown');

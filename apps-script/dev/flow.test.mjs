@@ -1409,3 +1409,17 @@ test('老師頁有中英並列的簽到碼更新倒數', () => {
   assert.match(teacher, /簽到碼更新倒數 Code refresh countdown/);
   assert.match(teacher, /Code refreshes in/);
 });
+
+test('QA（PR #6）：補登提示用頁面的顏色變數，不寫死色碼（深色模式才看得清楚）', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.ok(!teacher.includes('#6b7280'), '不再寫死 #6b7280');
+  assert.match(teacher, /<p id="closed-roster-hint">/, '提示那一行不帶行內 style');
+  assert.match(teacher, /#closed-roster-hint \{ color: var\(--muted\)/);
+});
+
+test('QA（PR #16）：簽到碼更新倒數字有變才重寫，不是每 250 毫秒都重建一次', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /if \(codeRefresh\.textContent !== zh \+ ' ' \+ en\) setBi\(codeRefresh, zh, en\);/);
+});
