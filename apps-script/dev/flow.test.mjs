@@ -1380,3 +1380,11 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+test('老師頁有中英並列的簽到碼更新倒數', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /id="code-refresh"/);
+  assert.match(teacher, /簽到碼更新倒數 Code refresh countdown/);
+  assert.match(teacher, /Code refreshes in/);
+});
