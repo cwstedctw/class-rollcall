@@ -1997,3 +1997,48 @@ test('老師頁後台設請假後再改回出席與未到：成績簿依序變�
   assert.equal(backAbsent.error, '');
   assert.equal(grade()[4][col], 0, '收場後設請假再改為未到，成績簿要變成 0');
 });
+
+test('老師頁名冊手動調整出缺勤狀態：開啟點名後與倒數結束後皆可改為出席／遲到／缺席／請假並即時更新名冊', () => {
+  const { gas, bookId } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  for (const label of ['出席', '遲到', '缺席', '請假']) {
+    assert.ok(teacher.includes(label), `老師頁應包含「${label}」選項`);
+  }
+
+  const session = start(gas, bookId, timed(5));
+  const statusOf = (sid) =>
+    gas.as(TEACHER).call('sessionRoster', session.id).list.find((entry) => entry.sid === sid);
+
+  // 點名進行中：手動調整為 出席／遲到／缺席／請假
+  mark(gas, session, 'S0000001', '出席');
+  mark(gas, session, 'S0000002', '遲到');
+  mark(gas, session, 'S0000003', '缺席');
+  mark(gas, session, 'S0000004', '請假');
+
+  assert.equal(statusOf('S0000001').status, '出席');
+  assert.equal(statusOf('S0000001').present, true);
+  assert.equal(statusOf('S0000002').status, '遲到');
+  assert.equal(statusOf('S0000002').present, true);
+  assert.equal(statusOf('S0000003').status, '缺席');
+  assert.equal(statusOf('S0000003').present, false);
+  assert.equal(statusOf('S0000004').status, '請假');
+  assert.equal(statusOf('S0000004').present, false);
+
+  // 倒數計時結束後：依然可以手動修改並即時更新名冊
+  const closed = collect(gas, session);
+  assert.equal(closed.status, 'closed');
+
+  mark(gas, session, 'S0000001', '請假');
+  mark(gas, session, 'S0000002', '缺席');
+  mark(gas, session, 'S0000003', '出席');
+  mark(gas, session, 'S0000004', '遲到');
+
+  assert.equal(statusOf('S0000001').status, '請假');
+  assert.equal(statusOf('S0000001').present, false);
+  assert.equal(statusOf('S0000002').status, '缺席');
+  assert.equal(statusOf('S0000002').present, false);
+  assert.equal(statusOf('S0000003').status, '出席');
+  assert.equal(statusOf('S0000003').present, true);
+  assert.equal(statusOf('S0000004').status, '遲到');
+  assert.equal(statusOf('S0000004').present, true);
+});

@@ -309,7 +309,7 @@
       return fragment;
     }
     const setBi = (el, zh, en) => el.replaceChildren(bi(zh, en));
-    const statusLabels = {'準時': 'On time', '遲到': 'Late', '老師補登': 'Marked by teacher', '老師取消': 'Cancelled by teacher', '老師請假': 'Excused'};
+    const statusLabels = {'準時': 'On time', '出席': 'Present', '遲到': 'Late', '缺席': 'Absent', '請假': 'Excused', '老師補登': 'Marked by teacher', '老師取消': 'Cancelled by teacher', '老師請假': 'Excused'};
     const statusText = status => statusLabels[status] ? status + ' ' + statusLabels[status] : status;
     const POLL_INTERVAL_MS = 2000;
     // 連續 2 分鐘「已簽到」人數沒變，輪詢拉長到 10 秒；人數一變或老師按任何按鈕就回到 2 秒（規格 5.6 第 11 點）。

@@ -402,8 +402,9 @@ function sessionRoster(sessionId) {
   const cancellations = new Map();
   const excusedEntries = new Map();
   checkins.forEach(entry => {
-    if (entry.status === '老師取消') cancellations.set(entry.sid, entry);
-    else if (entry.status === '老師請假') excusedEntries.set(entry.sid, entry);
+    if (entry.status === '老師取消' || entry.status === '缺席' || entry.status === '請假') {
+      cancellations.set(entry.sid, entry);
+    } else if (entry.status === '老師請假') excusedEntries.set(entry.sid, entry);
   });
   const present = presentSet_(checkins);
   const excused = excusedSids_(checkins);
@@ -428,12 +429,24 @@ function sessionRoster(sessionId) {
   };
 }
 
-function teacherMark(sessionId, sid, present) {
+function teacherMark(sessionId, sid, statusOrPresent) {
   requireTeacher_();
-  const isExcused = present === 'excused';
-  if (typeof present !== 'boolean' && !isExcused) {
+  const MANUAL_STATUS_PRESENT = { '出席': true, '遲到': true, '缺席': false, '請假': false };
+  let present;
+  let action;
+  if (typeof statusOrPresent === 'boolean') {
+    present = statusOrPresent;
+    action = present ? '老師補登' : '老師取消';
+  } else if (typeof statusOrPresent === 'string' && Object.prototype.hasOwnProperty.call(MANUAL_STATUS_PRESENT, statusOrPresent)) {
+    present = MANUAL_STATUS_PRESENT[statusOrPresent];
+    action = statusOrPresent;
+  } else if (statusOrPresent === 'excused') {
+    present = false;
+    action = '老師請假';
+  } else {
     throw new Error(bi_('請選擇出席或未到。', 'Choose present or absent.'));
   }
+  const isExcused = action === '老師請假';
   return locked_(() => {
     const session = requiredSession_(sessionId);
     if (sessionPhase_(session, Date.now()) === 'expired') collectSessionLocked_(session);
@@ -446,7 +459,6 @@ function teacherMark(sessionId, sid, present) {
     if (!student) throw new Error(bi_('找不到這位學生。', 'Student not found.'));
 
     const written = session.written;
-    const action = isExcused ? '老師請假' : present ? '老師補登' : '老師取消';
     const log = sessionLogBook_(session);
     const checkinSheet = log.getSheetByName('簽到');
     const markedAt = Date.now();

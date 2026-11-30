@@ -149,10 +149,14 @@ function presentSet_(checkins) {
   for (const checkin of checkins) {
     const sid = normSid_(checkin.sid);
     if (!sid) continue;
-    if (checkin.status === '老師取消' || checkin.status === '老師請假') {
+    if (checkin.status === '老師取消' || checkin.status === '老師請假' || checkin.status === '缺席' || checkin.status === '請假') {
       blocked.add(sid);
       delete present[sid];
-    } else if (checkin.status === '老師補登') {
+    } else if (
+      checkin.status === '老師補登'
+      || checkin.status === '出席'
+      || (checkin.status === '遲到' && checkin.source === '老師')
+    ) {
       blocked.delete(sid);
       present[sid] = checkin;
     } else if (!blocked.has(sid) && (checkin.status === '準時' || checkin.status === '遲到')) {
@@ -171,8 +175,16 @@ function cancelledSids_(checkins) {
   for (const checkin of checkins) {
     const sid = normSid_(checkin.sid);
     if (!sid) continue;
-    if (checkin.status === '老師取消') cancelled.add(sid);
-    else if (checkin.status === '老師補登' || checkin.status === '老師請假') cancelled.delete(sid);
+    if (checkin.status === '老師取消' || checkin.status === '缺席' || checkin.status === '請假') {
+      cancelled.add(sid);
+    } else if (
+      checkin.status === '老師補登'
+      || checkin.status === '老師請假'
+      || checkin.status === '出席'
+      || (checkin.status === '遲到' && checkin.source === '老師')
+    ) {
+      cancelled.delete(sid);
+    }
   }
   return cancelled;
 }
