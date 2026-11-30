@@ -1380,3 +1380,26 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+test('學生輸入格式錯誤的簽到碼時回 format 且不累計打錯次數，學生頁區分格式錯誤與過期／打錯', () => {
+  const { gas, bookId } = fresh();
+  assert.equal(gas.as(mail('S0000001')).call('checkInByCode', '123').kind, 'closed', '沒有開放場次時仍回 closed');
+
+  const session = start(gas, bookId);
+  for (const bad of ['', '   ', '12345', ' A B C D E ', 'AAAAAAA', '000000', 'OOOOOO', '111111', 'IIIIII', 'LLLLLL', 'AB!DEF']) {
+    assert.equal(gas.as(mail('S0000001')).call('checkInByCode', bad).kind, 'format', `應判為格式錯誤：${bad}`);
+  }
+  assert.ok(![...gas.cache.keys()].some((key) => key.startsWith('wrong_code_')), '格式錯誤不計入打錯次數');
+  assert.equal(gas.as(mail('S0000001')).call('checkInByCode', session.code).kind, 'success', '改輸入正確 6 碼仍可簽到');
+
+  const wrong = session.code === 'AAAAAA' ? 'BBBBBB' : 'AAAAAA';
+  assert.equal(gas.as(mail('S0000002')).call('checkInByCode', wrong).kind, 'wrong', '格式正確但打錯仍回 wrong');
+  assert.ok([...gas.cache.keys()].some((key) => key.startsWith('wrong_code_')), '格式正確但打錯仍會累計次數');
+
+  const studentPage = gas.as(mail('S0000002')).page({});
+  assert.match(studentPage, /format:\s*\{/);
+  assert.match(studentPage, /簽到碼格式不對/);
+  assert.match(studentPage, /Invalid code format/);
+  assert.match(studentPage, /6 碼英數字，不包含 0、O、1、I、L。/);
+  assert.match(studentPage, /6 letters or digits \(0, O, 1, I, and L are never used\)\./);
+});
