@@ -2425,3 +2425,48 @@ test('QA 複驗 C：QR 自訂秒數很短、老師頁又閒置時，畫面上的
     }
   }
 });
+
+test('QA 複驗 D：名單開著時有學生簽到，輪詢之後名單重抓——那位學生移到已到那一組，搜尋字與篩選還在', async () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(10));
+  scan(gas, 'S0000001', session);
+  const teacher = gas.as(TEACHER).page({});
+  const pick = (re) => { const m = teacher.match(re); assert.ok(m, String(re)); return m[0]; };
+  const source = [/async function pollTick\(\) \{[\s\S]*?\n    \}/, /function renderRoster\(\) \{[\s\S]*?\n    \}/,
+    /async function loadRoster\(\) \{[\s\S]*?\n    \}/].map(pick).join('\n');
+  const groups = [];
+  const node = () => ({ replaceChildren() {}, dataset: {}, classList: { toggle() {} }, setAttribute() {} });
+  const elements = {};
+  const sandbox = {
+    working: false, pollError: false, rosterVisible: true,
+    rosterEntries: [], rosterFilter: 'absent', rosterQuery: 'S000000',
+    active: tick(gas, session),
+    byId: (id) => (elements[id] ??= node()),
+    setBi() {}, problem() {},
+    document: { querySelectorAll: () => [], createElement: node },
+    rosterGroup: ([zh], entries) => { groups.push([zh, entries.map((entry) => entry.sid)]); return node(); },
+    rpc: async (name, ...args) => gas.as(TEACHER).call(name, ...args),
+    showSession(view) { sandbox.active = view; },
+  };
+  vm.runInNewContext(source + '\nthis.pollTick = pollTick; this.loadRoster = loadRoster;', sandbox);
+
+  await sandbox.loadRoster();   // 老師打開名單、選了「未到」、搜尋框打了字
+  assert.ok(groups.at(-1)[1].includes('S0000002'), '一開始 S0000002 在未到那一組');
+
+  scan(gas, 'S0000002', session);   // 名單開著的時候另一位學生簽到
+  groups.length = 0;
+  await sandbox.pollTick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(groups.length, '輪詢發現紀錄變了就重抓名單');
+  assert.equal(sandbox.rosterFilter, 'absent', '篩選還在');
+  assert.equal(sandbox.rosterQuery, 'S000000', '搜尋字還在');
+  assert.deepEqual(groups.map(([zh]) => zh), ['未到'], '照目前的篩選只畫未到那一組');
+  assert.ok(!groups[0][1].includes('S0000002'), 'S0000002 已經不在未到那一組');
+  assert.ok(sandbox.rosterEntries.find((entry) => entry.sid === 'S0000002').present, '名單資料裡 S0000002 是已到');
+
+  // 紀錄沒變：輪詢不重抓
+  groups.length = 0;
+  await sandbox.pollTick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(groups.length, 0, '沒有新紀錄就不重抓');
+});

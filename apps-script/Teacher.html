@@ -982,7 +982,11 @@
         const session = await rpc('teacherTick', previous.id);
         if (!working && active === previous) {
           if (pollError) problem();
+          // 名單開著時有人簽到（或別的分頁改了狀態）：紀錄筆數變了就重抓名單，搜尋字與篩選留著（立霧複驗 D）。
+          // 不然老師可能照著舊畫面，把已經簽到的人標成缺席。
+          const recordsChanged = session.recordCount !== previous.recordCount;
           showSession(session);
+          if (recordsChanged && rosterVisible) loadRoster().catch(() => {});
         }
       } catch (error) {
         if (!working && active === previous) problem(error, true);

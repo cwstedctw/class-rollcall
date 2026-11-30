@@ -903,12 +903,15 @@ function sessionView_(s, count) {
   let presentCount = count;
   // 有簽到還沒寫進成績簿：老師頁看到這個旗標就在背景呼叫 syncLive。
   let syncPending = false;
+  // 這一場「簽到」分頁目前有幾筆紀錄（立霧複驗 D）：老師頁名單開著時，這個數字一變就重抓名單。
+  let recordCount;
   if (presentCount === undefined) {
     presentCount = s.presentCount || 0;
     if (s.status === 'open') {
       const { roster, checkins } = sessionRecords_(s);
       const present = presentSet_(checkins);
       presentCount = summary_(roster, present).present;
+      recordCount = checkins.length;
       syncPending = Boolean(s.live) && !s.liveStopped && open &&
         liveSignature_(roster, present, cancelledSids_(checkins), excusedSids_(checkins)) !== s.liveSig;
     }
@@ -927,7 +930,7 @@ function sessionView_(s, count) {
     qrUrl: open && base ? base + join + 's=' + encodeURIComponent(s.id) + '&k=' + encodeURIComponent(code) : '',
     status: s.status, written: s.written, rosterCount: s.rosterCount, presentCount,
     upgradeCount: s.upgradeCount || 0, warning: s.warning || '', mismatches: s.mismatches || [],
-    live: Boolean(s.live), syncPending, liveSynced: s.liveSynced || 0, liveError: s.liveError || '',
+    live: Boolean(s.live), syncPending, recordCount, liveSynced: s.liveSynced || 0, liveError: s.liveError || '',
     liveBlocked: s.liveBlocked || 0, keptManual: s.keptManual || 0,
     error: [s.error, s.logPending && bi_('場次摘要待同步到點名紀錄。',
       'The session summary is waiting to sync to the roll-call log.')].filter(Boolean).join('\n'),
