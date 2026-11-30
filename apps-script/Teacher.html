@@ -402,6 +402,25 @@
         ? ['資料夾裡沒有可選的成績簿。', 'No gradebooks to choose from in this folder.'] : '');
     }
 
+    let wakeLockSentinel = null;
+    async function syncWakeLock() {
+      const shouldKeepAwake = !byId('projection').hidden && document.visibilityState === 'visible';
+      if (shouldKeepAwake) {
+        if (!wakeLockSentinel && 'wakeLock' in navigator) {
+          try {
+            wakeLockSentinel = await navigator.wakeLock.request('screen');
+            wakeLockSentinel.addEventListener('release', () => { wakeLockSentinel = null; });
+          } catch (err) {
+            // Wake Lock 不支援或被瀏覽器拒絕對點名流程無影響。
+          }
+        }
+      } else if (wakeLockSentinel) {
+        wakeLockSentinel.release().catch(() => {});
+        wakeLockSentinel = null;
+      }
+    }
+    document.addEventListener('visibilitychange', () => { void syncWakeLock(); });
+
     function drawQR() {
       if (!qrMatrix || byId('projection').hidden) return;
       const side = byId('qr-frame').clientWidth;
@@ -469,6 +488,7 @@
       if (visible) setBi(button, '關閉名單', 'Hide roster'); else setBi(button, '看名單', 'View roster');
       button.setAttribute('aria-expanded', String(visible));
       byId('projection').hidden = active?.status !== 'open' || visible;
+      void syncWakeLock();
       if (!visible) drawQR();
     }
 
@@ -543,6 +563,7 @@
       byId('session-title').textContent = session.bookName;
       byId('date').textContent = session.date;
       byId('projection').hidden = !isOpen || rosterVisible;
+      void syncWakeLock();
       byId('closed').hidden = isOpen;
       byId('top-up').hidden = isOpen || session.written !== 'occupied' || !session.upgradeCount;
       byId('extend').hidden = !isOpen || !(session.durationMin > 0);
