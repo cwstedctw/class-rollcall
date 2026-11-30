@@ -2309,3 +2309,10 @@ test('QA（Issue #56）：老師頁首頁有「打開點名紀錄」連結；網
   empty.props.delete('LOG_SHEET_ID');
   assert.equal(empty.as(TEACHER).call('teacherBoot').logUrl, '');
 });
+
+test('QA（PR #23＋#57，預覽時看到）：點名結束卡片的寫入說明講到缺席 0 與請假', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /出席與遲到是 1，老師標缺席是 0、請假寫「請假」，其他沒簽到的格子沒動。/);
+  assert.match(teacher, /present and late are 1, marked absent is 0, excused is “請假”/);
+});

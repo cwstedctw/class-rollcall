@@ -628,7 +628,8 @@
     function writeOutcome(session) {
       const upgrades = session.upgradeCount || 0;
       const messages = {
-        live: ['已寫入成績簿的日期欄：簽到的人是 1，沒簽到的格子沒動。', 'Saved to the date column in the gradebook: students who checked in are 1; other cells were left as they were.'],
+        live: ['已寫入成績簿的日期欄：出席與遲到是 1，老師標缺席是 0、請假寫「請假」，其他沒簽到的格子沒動。',
+          'Saved to the date column in the gradebook: present and late are 1, marked absent is 0, excused is “請假”; other cells were left as they were.'],
         filled: ['已寫入成績簿的日期欄。', 'Saved to the date column in the gradebook.'],
         missing: ['成績簿缺少這一欄，簽到結果保留在點名紀錄表。', 'The gradebook has no column for this date. Check-ins are kept in the roll-call log.'],
         occupied: upgrades
