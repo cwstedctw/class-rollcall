@@ -463,10 +463,9 @@ function teacherMark(sessionId, sid, mark) {
     const markedAt = Date.now();
     appendCheckin_(checkinSheet, session, student.sid, student.name, action, '老師', markedAt);
     SpreadsheetApp.flush();
-    // 學生的簽到快取跟著老師這一次的決定走（立霧複驗 B）：場次結束後改的也要記，重新開放沿用同一個場次 ID。
-    const key = checkinCacheKey_(session.id, student.sid);
-    if (present === true) rememberFirstCheckin_(key, markedAt, true);
-    else cachePut_(key, isExcused ? 'excused' : 'cancelled');
+    // 老師的決定記在自己的快取鍵（立霧複驗 B、F1）：場次結束後改的也要記，重新開放沿用同一個場次 ID。
+    // 學生那條路不排鎖、也從不寫這個鍵，所以老師寫的決定不會被學生「先看再寫」的空窗蓋掉。
+    cachePut_(teacherCacheKey_(session.id, student.sid), present ? markedAt : isExcused ? 'excused' : 'cancelled');
     if (session.status === 'open') {
       // 場次還開著：只記這一筆就回去，按鈕不必等成績簿（真環境實測當場寫要 5 秒）。
       // 回傳的畫面資料會帶 syncPending，老師頁隨即在背景把這一格寫進成績簿；場次摘要留到結束時一起更新。
@@ -1009,18 +1008,16 @@ function checkInForSession_(email, id, code) {
 // 後面讀紀錄、讀名冊花掉的時間不會讓剛好在門檻前掃到的人變成遲到。「場次還開著嗎」仍照寫入當下判斷。
 function recordStudentCheckin_(session, email, sid, source, arrivedAt = Date.now()) {
   const key = checkinCacheKey_(session.id, sid);
+  const teacherKey = teacherCacheKey_(session.id, sid);
   const wrongKey = wrongCodeKey_(session.id, sid);
   const rosterKey = 'roster_' + session.id;
-  // 打錯次數、有沒有簽過、名冊：三個快取一次拿（原本分三次往返）。
-  const cached = cacheGetAll_([wrongKey, key, rosterKey]);
+  // 打錯次數、有沒有簽過、老師的決定、名冊：四個快取一次拿（原本分三次往返）。
+  const cached = cacheGetAll_([wrongKey, key, teacherKey, rosterKey]);
   if ((cached[wrongKey] || 0) > 10) return studentResult_('rateLimited');
   const remembered = cached[key];
   const details = { bookName: session.bookName, date: session.date };
-  if (remembered === 'cancelled') return studentResult_('cancelled');
-  if (remembered === 'excused') return studentResult_('excused');
-  if (typeof remembered === 'number') {
-    return studentResult_('duplicate', Object.assign(details, { time: taipeiTime_(remembered) }));
-  }
+  const cachedAnswer = cachedCheckinAnswer_(cached[teacherKey], remembered, details);
+  if (cachedAnswer) return cachedAnswer;
   let roster = Array.isArray(cached[rosterKey]) ? cached[rosterKey] : null;
   if (remembered === 'notInRoster') {
     // 立霧複驗（第七輪）：場次現在開一整天。先前掃的時候不在名冊、老師之後把人加進成績簿，重掃要簽得進去。
@@ -1047,15 +1044,14 @@ function recordStudentCheckin_(session, email, sid, source, arrivedAt = Date.now
     }
     const known = rows ? knownCheckinResult_(rows, session, sid) : null;
     if (known) {
-      // 立霧複驗 E2：讀紀錄的這段時間，老師可能剛改了狀態並寫了快取。寫回快取之前再看一次，
-      // 已經有人寫了就照快取裡的回答，不拿這份讀到的舊結果蓋掉它。
-      const latest = cacheGet_(key);
-      const answer = latest == null ? known.cache : latest;
-      if (latest == null) cachePut_(key, known.cache);
-      if (answer === 'cancelled' || answer === 'excused') return studentResult_(answer);
-      if (typeof answer === 'number') {
-        return studentResult_('duplicate', Object.assign(details, { time: taipeiTime_(answer) }));
-      }
+      // 立霧複驗 E2、F1：讀紀錄的這段時間老師可能剛改了狀態，回答之前再看一次快取，有就照快取；
+      // 照紀錄回答時不把結果寫回快取（學生這條路不排鎖，寫回去可能蓋掉老師剛寫的決定）。
+      // 代價是快取不見的學生每次重掃都會再讀一次紀錄。
+      const latest = cacheGetAll_([key, teacherKey]);
+      const answer = cachedCheckinAnswer_(latest[teacherKey], latest[key], details);
+      if (answer) return answer;
+      if (known.cache === 'cancelled' || known.cache === 'excused') return studentResult_(known.cache);
+      return studentResult_('duplicate', Object.assign(details, { time: taipeiTime_(known.cache) }));
     }
   }
   // Check the authoritative state after resolving the roster and opening the log.
@@ -1070,10 +1066,9 @@ function recordStudentCheckin_(session, email, sid, source, arrivedAt = Date.now
     cachePut_(key, 'notInRoster');
     return studentResult_('notInRoster');
   }
-  if (!rememberFirstCheckin_(key, checkedAt)) {
-    // 寫紀錄的同時老師剛好標了缺席或請假：照老師的決定回答。
-    return studentResult_(cacheGet_(key) === 'excused' ? 'excused' : 'cancelled');
-  }
+  const blocked = rememberFirstCheckin_(key, teacherKey, checkedAt);
+  // 寫紀錄的同時老師剛好標了缺席或請假：照老師的決定回答。
+  if (blocked) return studentResult_(blocked);
   // Issue #32（PR #45）全班已簽到人數、Issue #24（PR #28）累計出席次數：用上面那一次讀取，加上剛剛記的這一列來算。
   // 讀不到或算不出來就不顯示，簽到本身照樣成功。
   let extras = {};
@@ -1108,11 +1103,28 @@ function checkinCacheKey_(id, sid) {
   return 'checkin_' + id + ':' + sid;
 }
 
-function rememberFirstCheckin_(key, timeMs, teacherRestored = false) {
-  const first = cacheGet_(key);
-  if ((first === 'cancelled' || first === 'excused') && !teacherRestored) return false;
+// 學生第一次簽到後記下最早的簽到時間（只寫學生自己的鍵，老師的決定在另一個鍵，不會被蓋掉）。
+// 老師的決定已經是缺席或請假：不記，回 'cancelled'／'excused' 讓呼叫的人照老師的決定回答；其他情況回空字串。
+function rememberFirstCheckin_(key, teacherKey, timeMs) {
+  const found = cacheGetAll_([key, teacherKey]);
+  const decision = found[teacherKey];
+  if (decision === 'cancelled' || decision === 'excused') return decision;
+  const first = found[key];
   if (typeof first !== 'number' || timeMs < first) cachePut_(key, timeMs);
-  return true;
+  return '';
+}
+
+// 快取裡已經有答案時回給學生的結果（老師的決定優先），沒有就回 null。
+// teacherDecision：'cancelled'、'excused'，或老師標出席／遲到的時間（毫秒）；remembered：學生自己最早的簽到時間。
+function cachedCheckinAnswer_(teacherDecision, remembered, details) {
+  if (teacherDecision === 'cancelled' || teacherDecision === 'excused') return studentResult_(teacherDecision);
+  const times = [teacherDecision, remembered].filter(value => typeof value === 'number');
+  if (!times.length) return null;
+  return studentResult_('duplicate', Object.assign(details, { time: taipeiTime_(Math.min(...times)) }));
+}
+
+function teacherCacheKey_(id, sid) {
+  return 'teacher_' + id + ':' + sid;
 }
 
 function wrongCodeKey_(id, sid) {
