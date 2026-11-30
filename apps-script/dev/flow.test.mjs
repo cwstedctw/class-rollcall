@@ -2438,7 +2438,7 @@ test('QA 複驗 D：名單開著時有學生簽到，輪詢之後名單重抓—
   const node = () => ({ replaceChildren() {}, dataset: {}, classList: { toggle() {} }, setAttribute() {} });
   const elements = {};
   const sandbox = {
-    working: false, pollError: false, rosterVisible: true,
+    working: false, pollError: false, rosterVisible: true, rosterRequest: 0, rosterStale: false,   // 後兩個是 E4 加的
     rosterEntries: [], rosterFilter: 'absent', rosterQuery: 'S000000',
     active: tick(gas, session),
     byId: (id) => (elements[id] ??= node()),
@@ -2469,4 +2469,173 @@ test('QA 複驗 D：名單開著時有學生簽到，輪詢之後名單重抓—
   await sandbox.pollTick();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(groups.length, 0, '沒有新紀錄就不重抓');
+});
+
+// ───────── QA 第三輪（立霧複驗修正後，注入失敗與交錯時序）：E1～E4 ─────────
+
+// 讓「簽到」分頁的整表讀取在讀的當下做一件事（花掉時間、插入老師的操作）。
+function onLogRead(gas, during) {
+  const sheet = gas.books.get(gas.props.get('LOG_SHEET_ID')).getSheetByName('簽到');
+  const original = sheet.getDataRange;
+  sheet.getDataRange = () => {
+    const range = original();
+    const getValues = range.getValues;
+    range.getValues = () => { const values = getValues(); during(); return values; };
+    return range;
+  };
+  return () => { sheet.getDataRange = original; };
+}
+
+test('QA 複驗 E1：讀紀錄很慢、跨過遲到門檻，學生照到達的時間算準時，紀錄的時間也是到達時間', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, { durationMin: 30, rotateSec: 0, lateAfterMin: 1 });
+  gas.advance(59_000);                     // 10:00:59 到達，門檻是 10:01:00
+  const arrived = gas.now();
+  const restore = onLogRead(gas, () => gas.advance(5_000));   // 讀整張紀錄花了 5 秒
+  const result = scan(gas, 'S0000001', session);
+  restore();
+  assert.equal(result.kind, 'success');
+  assert.equal(result.status, '準時', '照到達時間算');
+  assert.equal(result.time, '10:00:59');
+  const row = studentRows(gas, session).find((r) => r[4] === 'S0000001');
+  assert.equal(new Date(row[0]).getTime(), arrived, '紀錄的時間是到達時間');
+  assert.equal(row[6], '準時');
+});
+
+test('QA 複驗 E1：場次是不是還開著，照寫入當下判斷——讀紀錄的時候剛好到點，就不收', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(1));
+  gas.advance(59_000);
+  const restore = onLogRead(gas, () => gas.advance(5_000));
+  const result = scan(gas, 'S0000001', session);
+  restore();
+  assert.notEqual(result.kind, 'success', '寫入當下已經過了結束時間');
+  assert.equal(studentRows(gas, session).length, 0);
+});
+
+test('QA 複驗 E2：學生快取沒命中、讀完紀錄（還是出席）之後老師改成請假——學生拿到請假，之後再掃也是', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(10));
+  scan(gas, 'S0000001', session);
+  gas.cache.clear();
+  gas.advance(1000);
+  const restore = onLogRead(gas, () => {
+    restore();
+    gas.as(TEACHER).call('teacherMark', session.id, 'S0000001', '請假');
+    gas.as(mail('S0000001'));
+  });
+  const code = tick(gas, session).code;   // 先拿碼（tick 會把假環境的使用者切成老師）
+  const result = gas.as(mail('S0000001')).call('checkInByCode', code);
+  assert.equal(result.kind, 'excused', '照老師剛寫的決定回答');
+  assert.equal(scan(gas, 'S0000001', tick(gas, session)).kind, 'excused', '之後再掃也是請假，快取沒被蓋回出席');
+  assert.equal(stateOf(gas, session, 'S0000001').state, '請假');
+});
+
+function teacherFns(gas, names, globals) {
+  const teacher = gas.as(TEACHER).page({});
+  const parts = names.map((name) => {
+    const m = teacher.match(new RegExp(`(?:async )?function ${name}\\([\\s\\S]*?\\n    \\}`));
+    assert.ok(m, `老師頁少了 ${name}`);
+    return m[0];
+  });
+  for (const c of ['POLL_INTERVAL_MS', 'IDLE_POLL_MS', 'IDLE_AFTER_MS']) {
+    parts.unshift(teacher.match(new RegExp(`const ${c} = [^;]+;`))[0]);
+  }
+  vm.runInNewContext(parts.join('\n') + '\n' + names.map((n) => `this.${n} = ${n};`).join(' '), globals);
+  return globals;
+}
+
+test('QA 複驗 E3：輪詢一直失敗時，間隔從 2 秒起逐次加倍、最多 10 秒；成功一次就回到正常節奏', async () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, { durationMin: 0, rotateSec: 5, lateAfterMin: 0 });
+  const delays = [];
+  let fail = true;
+  const g = teacherFns(gas, ['nextPollDelay', 'estimatedServerNow', 'pollTick', 'pollDelay', 'schedulePoll', 'runPoll'], {
+    working: false, pollError: false, rosterVisible: false, polling: false, pollTimer: 0, pollFailures: 0,
+    active: session, clockAt: 0, lastChangeAt: 0,
+    performance: { now: () => 0 }, problem() {}, showSession(view) { g.active = view; },
+    rpc: async () => { if (fail) throw new Error('斷網'); return tick(gas, session); },
+    setTimeout: (fn, ms) => { delays.push(ms); return 1; }, clearTimeout() {},
+  });
+  g.active = Object.assign({}, session, { codeEndsAtMs: session.serverNowMs - 1000 });   // 碼已經到期
+  for (let i = 0; i < 6; i++) await g.runPoll();
+  assert.deepEqual(delays, [2000, 4000, 8000, 10000, 10000, 10000], '失敗後逐次拉長，不會 250 毫秒就重打');
+  fail = false;
+  delays.length = 0;
+  await g.runPoll();
+  assert.ok(delays[0] <= 2000, `成功一次就回到正常節奏（排了 ${delays[0]} 毫秒）`);
+  assert.equal(g.pollFailures, 0);
+});
+
+function rosterSandbox(gas, session, rpc) {
+  const groups = [];
+  const node = () => ({ replaceChildren() {}, dataset: {}, classList: { toggle() {} }, setAttribute() {}, querySelector: () => null });
+  const elements = {};
+  const g = teacherFns(gas, ['pollTick', 'renderRoster', 'loadRoster'], {
+    working: false, pollError: false, rosterVisible: true, rosterRequest: 0, rosterStale: false,
+    rosterEntries: [], rosterFilter: 'all', rosterQuery: '',
+    active: tick(gas, session),
+    byId: (id) => (elements[id] ??= node()),
+    setBi() {}, problem() {},
+    document: { querySelectorAll: () => [], createElement: node, activeElement: null },
+    rosterGroup: ([zh], entries) => { groups.push([zh, entries.map((entry) => entry.sid)]); return node(); },
+    rpc, showSession(view) { g.active = view; },
+  });
+  return { g, groups, elements };
+}
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test('QA 複驗 E4①：名單重抓失敗，下一輪輪詢就算筆數沒變也再試', async () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(10));
+  let rosterFails = 0;
+  const { g, groups } = rosterSandbox(gas, session, async (name, ...args) => {
+    if (name === 'sessionRoster' && rosterFails-- > 0) throw new Error('讀不到');
+    return gas.as(TEACHER).call(name, ...args);
+  });
+  await g.loadRoster();
+  scan(gas, 'S0000002', session);
+  rosterFails = 1;
+  groups.length = 0;
+  await g.pollTick();
+  await settle();
+  assert.equal(groups.length, 0, '這一次重抓失敗');
+  await g.pollTick();                      // 筆數沒變，但上次沒抓成功
+  await settle();
+  assert.ok(groups.length, '下一輪再試');
+  assert.ok(g.rosterEntries.find((entry) => entry.sid === 'S0000002').present, '名單是新的');
+});
+
+test('QA 複驗 E4②：兩次重抓的回應順序顛倒，較舊的回應晚到不會蓋掉較新的名單', async () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(10));
+  const pending = [];
+  const { g } = rosterSandbox(gas, session, (name, ...args) => {
+    const value = gas.as(TEACHER).call(name, ...args);   // 送出當下的資料
+    return new Promise((resolve) => pending.push(() => resolve(value)));
+  });
+  const older = g.loadRoster();            // 第一次：S0000003 還沒到
+  mark(gas, session, 'S0000003', '出席');
+  const newer = g.loadRoster();            // 第二次：老師剛補登完
+  pending[1]();
+  await newer;
+  pending[0]();                            // 舊的回應晚到
+  await older;
+  assert.equal(g.rosterEntries.find((entry) => entry.sid === 'S0000003').present, true, '畫面還是較新的那一份');
+});
+
+test('QA 複驗 E4：重抓名單之後，鍵盤焦點回到原本那一位同學的同一顆按鈕', async () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(10));
+  const { g, elements } = rosterSandbox(gas, session, async (name, ...args) => gas.as(TEACHER).call(name, ...args));
+  let focused = null;
+  const target = { focus() { focused = 'S0000004/缺席'; } };
+  g.document.activeElement = { getAttribute: (k) => ({ 'data-sid': 'S0000004', 'data-choice': '缺席' })[k] };
+  elements['roster-groups'] = { replaceChildren() {}, querySelector: (selector) =>
+    selector === 'button[data-sid="S0000004"][data-choice="缺席"]' ? target : null };
+  await g.loadRoster();
+  assert.equal(focused, 'S0000004/缺席');
+  const page = gas.as(TEACHER).page({});
+  assert.match(page, /button\.setAttribute\('data-sid', entry\.sid\);/);
+  assert.match(page, /button\.setAttribute\('data-choice', labelZh\);/);
 });

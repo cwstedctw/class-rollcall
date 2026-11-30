@@ -354,6 +354,8 @@
     let rosterEntries = [];
     let rosterFilter = 'all';
     let rosterQuery = '';
+    let rosterRequest = 0;
+    let rosterStale = false;
     let working = false;
     let syncing = false;
     let pollError = false;
@@ -626,6 +628,8 @@
       rosterVisible = visible;
       byId('roster').hidden = !visible;
       if (!visible) {
+        rosterStale = false;
+        rosterRequest++;
         rosterEntries = [];
         rosterFilter = 'all';
         rosterQuery = '';
@@ -805,12 +809,29 @@
       byId('roster-groups').replaceChildren(...groups);
     }
 
+    // 名單重抓（立霧複驗 E4）：每次帶一個遞增的序號，回來時不是最新那一次就丟掉，舊的回應晚到不會蓋掉新的畫面；
+    // 抓失敗就記下 rosterStale，下一輪輪詢再試。重畫之後，鍵盤焦點回到原本那一位同學的同一顆按鈕。
     async function loadRoster() {
       const id = active.id;
-      const result = await rpc('sessionRoster', id);
-      if (!rosterVisible || active?.id !== id) return;
+      const request = ++rosterRequest;
+      let result;
+      try {
+        result = await rpc('sessionRoster', id);
+      } catch (error) {
+        if (request === rosterRequest) rosterStale = true;
+        throw error;
+      }
+      if (request !== rosterRequest || !rosterVisible || active?.id !== id) return;
+      rosterStale = false;
+      const focused = document.activeElement;
+      const focusSid = focused && focused.getAttribute ? focused.getAttribute('data-sid') : null;
+      const focusChoice = focusSid ? focused.getAttribute('data-choice') : null;
       rosterEntries = result.list;
       renderRoster();
+      if (focusSid && focusChoice) {
+        const again = byId('roster-groups').querySelector('button[data-sid="' + focusSid + '"][data-choice="' + focusChoice + '"]');
+        if (again) again.focus();
+      }
     }
 
     function rosterGroup([zh, en], entries) {
@@ -844,6 +865,8 @@
           const button = document.createElement('button');
           setBi(button, labelZh, labelEn);
           button.type = 'button';
+          button.setAttribute('data-sid', entry.sid);
+          button.setAttribute('data-choice', labelZh);
           const current = entry.state === labelZh;
           button.setAttribute('aria-pressed', String(current));
           button.addEventListener('click', () => {
@@ -984,17 +1007,24 @@
           if (pollError) problem();
           // 名單開著時有人簽到（或別的分頁改了狀態）：紀錄筆數變了就重抓名單，搜尋字與篩選留著（立霧複驗 D）。
           // 不然老師可能照著舊畫面，把已經簽到的人標成缺席。
+          // 上一次重抓失敗（rosterStale）也再試一次，不然筆數沒變就停在舊名單（立霧複驗 E4）。
           const recordsChanged = session.recordCount !== previous.recordCount;
           showSession(session);
-          if (recordsChanged && rosterVisible) loadRoster().catch(() => {});
+          if ((recordsChanged || rosterStale) && rosterVisible) loadRoster().catch(() => {});
         }
       } catch (error) {
         if (!working && active === previous) problem(error, true);
+        pollFailures++;
+        return;
       }
+      pollFailures = 0;
     }
     let pollTimer = 0;
     let polling = false;
+    // 輪詢連續失敗幾次（立霧複驗 E3）：斷網時不要每 250 毫秒就重打，2 秒起逐次加倍、最多 10 秒；成功一次歸零。
+    let pollFailures = 0;
     function pollDelay() {
+      if (pollFailures > 0) return Math.min(IDLE_POLL_MS, POLL_INTERVAL_MS * 2 ** (pollFailures - 1));
       return nextPollDelay(active, estimatedServerNow(), performance.now() - lastChangeAt >= IDLE_AFTER_MS);
     }
     function schedulePoll(delay = pollDelay()) {
