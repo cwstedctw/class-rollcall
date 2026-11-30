@@ -117,12 +117,14 @@ function attendanceTotals_(rows, bookName, sid) {
   for (const row of rows) {
     if (String(row[2]) !== String(bookName) || normSid_(row[4]) !== target) continue;
     const id = String(row[1]);
-    (bySession[id] = bySession[id] || []).push({ sid: row[4], status: row[6] });
+    (bySession[id] = bySession[id] || []).push({ timeMs: new Date(row[0]).getTime(), sid: row[4], status: row[6] });
   }
   let totalCount = 0;
   let lateCount = 0;
   Object.keys(bySession).forEach(id => {
-    const record = presentSet_(bySession[id])[target];
+    // 先照時間排序再判（立霧複驗 F2）：學生的到達時間比寫入早（E1），列的順序不一定是時間順序；名單也是照時間判的。
+    const records = bySession[id].sort((a, b) => a.timeMs - b.timeMs);
+    const record = presentSet_(records)[target];
     if (!record) return;
     totalCount += 1;
     if (isLateStatus_(record.status)) lateCount += 1;
