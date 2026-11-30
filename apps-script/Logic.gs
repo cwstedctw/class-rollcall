@@ -109,7 +109,7 @@ function rosterFromRows_(rows) {
 /**
  * Issue #24：學生這門課累計出席幾場、其中遲到幾場。
  * rows＝紀錄表「簽到」分頁的資料列（不含表頭）：時間、場次ID、成績簿名稱、日期、學號、姓名、狀態、來源。
- * 每一場分開用 presentSet_ 判斷，所以老師取消、老師補登都照最後的決定算；老師補登算出席、不算遲到。
+ * 每一場分開用 presentSet_ 判斷，所以老師標的狀態都照最後的決定算：出席算出席、不算遲到；遲到兩個都算；缺席、請假不算出席。
  */
 function attendanceTotals_(rows, bookName, sid) {
   const target = normSid_(sid);
@@ -125,7 +125,7 @@ function attendanceTotals_(rows, bookName, sid) {
     const record = presentSet_(bySession[id])[target];
     if (!record) return;
     totalCount += 1;
-    if (record.status === '遲到') lateCount += 1;
+    if (isLateStatus_(record.status)) lateCount += 1;
   });
   return { totalCount, lateCount };
 }
@@ -143,68 +143,81 @@ function checkinExtras_(rows, session, roster, sid) {
   return Object.assign({ presentCount }, attendanceTotals_(rows, safeCell_(session.bookName), sid));
 }
 
+/**
+ * 老師在名單上按的四種狀態，寫進「簽到」分頁狀態欄的字（QA 整合 PR #23、#57，Issue #20、#37）。
+ * 出席、缺席沿用原本的「老師補登」「老師取消」，舊的紀錄照樣看得懂。
+ * 成績簿那一格：出席、遲到寫 1，缺席寫 0，請假寫「請假」兩個字（Ted 平常就是這樣手動打的）。
+ */
+const TEACHER_MARKS = { '出席': '老師補登', '遲到': '老師補登遲到', '缺席': '老師取消', '請假': '老師請假' };
+const TEACHER_PRESENT_ = ['老師補登', '老師補登遲到'];
+const TEACHER_NOT_PRESENT_ = ['老師取消', '老師請假'];
+
+function isTeacherMark_(status) {
+  return TEACHER_PRESENT_.includes(status) || TEACHER_NOT_PRESENT_.includes(status);
+}
+
+/** 學生自己掃到遲到，或老師標成遲到。 */
+function isLateStatus_(status) {
+  return status === '遲到' || status === '老師補登遲到';
+}
+
+/**
+ * 每一位學生在這一場「老師最後一次手動決定」的那一筆紀錄（沒有就不在裡面）。
+ * 老師的決定一律算數到老師下一次改它為止：四種狀態之間可以互相改來改去，學生自己再掃不會蓋過去。
+ */
+function teacherDecisions_(checkins) {
+  const decisions = new Map();
+  for (const checkin of checkins) {
+    const sid = normSid_(checkin.sid);
+    if (sid && isTeacherMark_(checkin.status)) decisions.set(sid, checkin);
+  }
+  return decisions;
+}
+
 function presentSet_(checkins) {
   const present = {};
-  const blocked = new Set();
+  const decided = new Set();
   for (const checkin of checkins) {
     const sid = normSid_(checkin.sid);
     if (!sid) continue;
-    if (checkin.status === '老師取消' || checkin.status === '老師請假' || checkin.status === '缺席' || checkin.status === '請假') {
-      blocked.add(sid);
+    if (TEACHER_NOT_PRESENT_.includes(checkin.status)) {
+      decided.add(sid);
       delete present[sid];
-    } else if (
-      checkin.status === '老師補登'
-      || checkin.status === '出席'
-      || (checkin.status === '遲到' && checkin.source === '老師')
-    ) {
-      blocked.delete(sid);
+    } else if (TEACHER_PRESENT_.includes(checkin.status)) {
+      decided.add(sid);
       present[sid] = checkin;
-    } else if (!blocked.has(sid) && (checkin.status === '準時' || checkin.status === '遲到')) {
+    } else if (!decided.has(sid) && (checkin.status === '準時' || checkin.status === '遲到')) {
       present[sid] = checkin;
     }
   }
   return present;
 }
 
+function decidedAs_(checkins, status) {
+  const found = new Set();
+  teacherDecisions_(checkins).forEach((checkin, sid) => {
+    if (checkin.status === status) found.add(sid);
+  });
+  return found;
+}
+
 /**
- * 老師最後一次手動決定是「取消」的學號（2026-11-24 即時寫入用）。
- * 判法與 presentSet_ 同一套：老師取消之後，學生自己再掃不算數，只有老師補登或改設請假能改回來。
+ * 老師最後一次手動決定是「缺席」（老師取消）的學號（2026-11-24 即時寫入用）。
+ * 判法與 presentSet_ 同一套：老師標缺席之後，學生自己再掃不算數，只有老師改成別的狀態能改回來。
  */
 function cancelledSids_(checkins) {
-  const cancelled = new Set();
-  for (const checkin of checkins) {
-    const sid = normSid_(checkin.sid);
-    if (!sid) continue;
-    if (checkin.status === '老師取消' || checkin.status === '缺席' || checkin.status === '請假') {
-      cancelled.add(sid);
-    } else if (
-      checkin.status === '老師補登'
-      || checkin.status === '老師請假'
-      || checkin.status === '出席'
-      || (checkin.status === '遲到' && checkin.source === '老師')
-    ) {
-      cancelled.delete(sid);
-    }
-  }
-  return cancelled;
+  return decidedAs_(checkins, '老師取消');
+}
+
+/** 老師最後一次手動決定是「請假」的學號。學生自己再掃不算數。 */
+function excusedSids_(checkins) {
+  return decidedAs_(checkins, '老師請假');
 }
 
 /**
- * 老師最後一次手動決定是「請假」的學號。
- * 老師設為請假之後，學生自己再掃不算數，只有老師補登或取消能改掉。
+ * 這一場曾經透過點名網頁設過「老師請假」的學號。
+ * 成績簿那一格是「請假」時，只有這些人的可以改掉；老師自己在試算表打的「請假」（紀錄裡沒有對應的老師請假）照舊不碰。
  */
-function excusedSids_(checkins) {
-  const excused = new Set();
-  for (const checkin of checkins) {
-    const sid = normSid_(checkin.sid);
-    if (!sid) continue;
-    if (checkin.status === '老師請假') excused.add(sid);
-    else if (checkin.status === '老師補登' || checkin.status === '老師取消') excused.delete(sid);
-  }
-  return excused;
-}
-
-/** 這一場曾經透過點名網頁設過「老師請假」的學號（用來區分網頁寫進去的「請假」與老師在試算表自己手打的字）。 */
 function everExcusedSids_(checkins) {
   const seen = new Set();
   for (const checkin of checkins) {
@@ -225,9 +238,10 @@ function cellState_(value) {
 
 /**
  * 即時寫入的場次，日期欄每一格該改成什麼（只算，不寫）。
- *   出席 → 1；老師取消 → 0；沒簽到的人平常不動，結束點名（final）時空白補成 0。
+ *   出席（含遲到）→ 1；老師標缺席 → 0；老師標請假 →「請假」；沒簽到的人平常不動，結束點名（final）時空白補成 0。
  *   沒簽到、格子卻是 1＝老師自己在試算表填的，保留不動（kept 計數）。
- *   格子是 0、1、空白以外的內容一律不碰（blocked 記下列號）。
+ *   格子是 0、1、空白以外的內容一律不碰（blocked 記下列號）。唯一的例外：格子是「請假」、而且這一場老師在網頁上替這位
+ *   學生設過請假（everExcused），那個「請假」是網頁寫的，可以改成老師現在選的狀態（QA 整合 PR #23）。
  */
 function liveChanges_(rows, col, roster, present, cancelled, final, excused = new Set(), everExcused = new Set()) {
   const changes = [];

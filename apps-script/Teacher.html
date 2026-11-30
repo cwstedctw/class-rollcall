@@ -133,6 +133,11 @@
     .roster-toolbar { display: grid; gap: .65rem; }
     #roster-summary { font-weight: 700; font-variant-numeric: tabular-nums; }
     .roster-empty { color: var(--muted); }
+    /* 四顆按鈕排一列、平分寬度；手機寬度時整組換到學號姓名下一行（QA 整合 PR #23、#57）。 */
+    .mark-group { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .35rem; width: min(100%, 24rem); }
+    .mark-group button { padding: .3rem .25rem; line-height: 1.2; }
+    .mark-group button .en { display: block; }
+    .mark-group button[aria-pressed="true"] { color: var(--accent-text); background: var(--accent); border-color: var(--accent); }
     dialog { max-width: min(28rem, 100% - 2rem); color: var(--text); }
     dialog::backdrop { background: #112420ad; }
     @media (max-width: 40rem) {
@@ -272,6 +277,7 @@
           <div class="actions" role="group" aria-label="篩選名單 Filter roster">
             <button type="button" id="roster-filter-all" data-roster-filter="all" aria-pressed="true">全部 <span class="en" lang="en">All</span></button>
             <button type="button" id="roster-filter-present" data-roster-filter="present" aria-pressed="false">已到 <span class="en" lang="en">Present</span></button>
+            <button type="button" id="roster-filter-excused" data-roster-filter="excused" aria-pressed="false">請假 <span class="en" lang="en">Excused</span></button>
             <button type="button" id="roster-filter-absent" data-roster-filter="absent" aria-pressed="false">未到 <span class="en" lang="en">Absent</span></button>
           </div>
         </div>
@@ -309,7 +315,9 @@
       return fragment;
     }
     const setBi = (el, zh, en) => el.replaceChildren(bi(zh, en));
-    const statusLabels = {'準時': 'On time', '出席': 'Present', '遲到': 'Late', '缺席': 'Absent', '請假': 'Excused', '老師補登': 'Marked by teacher', '老師取消': 'Cancelled by teacher', '老師請假': 'Excused'};
+    // 「簽到」分頁狀態欄的字 → 名單上顯示的說法。老師標的四種見 Logic.gs 的 TEACHER_MARKS。
+    const statusLabels = {'準時': 'On time', '遲到': 'Late', '老師補登': 'Marked present by teacher', '老師補登遲到': 'Marked late by teacher',
+      '老師取消': 'Marked absent by teacher', '老師請假': 'Marked excused by teacher'};
     const statusText = status => statusLabels[status] ? status + ' ' + statusLabels[status] : status;
     const POLL_INTERVAL_MS = 2000;
     // 連續 2 分鐘「已簽到」人數沒變，輪詢拉長到 10 秒；人數一變或老師按任何按鈕就回到 2 秒（規格 5.6 第 11 點）。
@@ -703,14 +711,16 @@
 
     function renderRoster() {
       const presentAll = rosterEntries.filter(entry => entry.present);
-      const absentAll = rosterEntries.filter(entry => !entry.present);
+      const excusedAll = rosterEntries.filter(entry => entry.excused);
+      const absentAll = rosterEntries.filter(entry => !entry.present && !entry.excused);
       setBi(
         byId('roster-summary'),
-        '已到 ' + presentAll.length + ' 人・未到 ' + absentAll.length + ' 人（共 ' + rosterEntries.length + ' 人）',
-        'Present ' + presentAll.length + ' · Absent ' + absentAll.length + ' (Total ' + rosterEntries.length + ')'
+        '已到 ' + presentAll.length + ' 人・請假 ' + excusedAll.length + ' 人・未到 ' + absentAll.length + ' 人（共 ' + rosterEntries.length + ' 人）',
+        'Present ' + presentAll.length + ' · Excused ' + excusedAll.length + ' · Absent ' + absentAll.length + ' (Total ' + rosterEntries.length + ')'
       );
       setBi(byId('roster-filter-all'), '全部（' + rosterEntries.length + '）', 'All (' + rosterEntries.length + ')');
       setBi(byId('roster-filter-present'), '已到（' + presentAll.length + '）', 'Present (' + presentAll.length + ')');
+      setBi(byId('roster-filter-excused'), '請假（' + excusedAll.length + '）', 'Excused (' + excusedAll.length + ')');
       setBi(byId('roster-filter-absent'), '未到（' + absentAll.length + '）', 'Absent (' + absentAll.length + ')');
       document.querySelectorAll('[data-roster-filter]').forEach(button => {
         const selected = button.dataset.rosterFilter === rosterFilter;
@@ -723,14 +733,19 @@
         ? rosterEntries.filter(entry =>
           String(entry.sid).toLowerCase().includes(query) || String(entry.name).toLowerCase().includes(query))
         : rosterEntries;
-      const present = matched.filter(entry => entry.present);
-      const excused = matched.filter(entry => entry.excused);
-      const absent = matched.filter(entry => !entry.present && !entry.excused);
+      const shown = {
+        present: matched.filter(entry => entry.present),
+        excused: matched.filter(entry => entry.excused),
+        absent: matched.filter(entry => !entry.present && !entry.excused),
+      };
       const groups = [];
-      if (rosterFilter !== 'absent') groups.push(rosterGroup(['已到', 'Present'], present));
-      if (rosterFilter === 'all') groups.push(rosterGroup(['請假', 'Excused'], excused));
-      if (rosterFilter !== 'present') groups.push(rosterGroup(['未到', 'Absent'], absent));
-      const hasAny = (rosterFilter === 'present' ? present.length : rosterFilter === 'absent' ? absent.length : matched.length) > 0;
+      if (rosterFilter === 'all' || rosterFilter === 'present') groups.push(rosterGroup(['已到', 'Present'], shown.present));
+      // 請假的人自成一組（QA 整合 PR #23、#57）。看「全部」時沒有人請假就不多一組「（無）」。
+      if (rosterFilter === 'excused' || (rosterFilter === 'all' && shown.excused.length)) {
+        groups.push(rosterGroup(['請假', 'Excused'], shown.excused));
+      }
+      if (rosterFilter === 'all' || rosterFilter === 'absent') groups.push(rosterGroup(['未到', 'Absent'], shown.absent));
+      const hasAny = (rosterFilter === 'all' ? matched : shown[rosterFilter]).length > 0;
       if (query && !hasAny) {
         const empty = document.createElement('p');
         empty.className = 'roster-empty';
@@ -750,6 +765,9 @@
     }
 
     function rosterGroup([zh, en], entries) {
+      // 名單每一列的四顆按鈕（QA 整合 PR #23、#57）：目前的狀態那一顆按下去（aria-pressed）、再按不會重送。
+      // 還沒簽到、老師也還沒標的人四顆都沒按下：成績簿那一格是空白，跟「缺席」（0）不一樣。
+      const MARK_CHOICES = [['出席', 'Present'], ['遲到', 'Late'], ['缺席', 'Absent'], ['請假', 'Excused']];
       const group = document.createElement('div');
       const heading = document.createElement('h3');
       heading.append(bi(zh + '（' + entries.length + '）', en + ' (' + entries.length + ')'));
@@ -767,25 +785,28 @@
       entries.forEach(entry => {
         const item = element('li', '');
         item.className = 'roster-entry';
-        const showStatus = (entry.present || entry.excused) && entry.status;
-        const details = [entry.sid, entry.name, showStatus ? statusText(entry.status) : '', (entry.present || entry.excused) ? entry.time : ''];
+        const details = [entry.sid, entry.name, entry.status ? statusText(entry.status) : '', entry.time];
         item.append(element('span', details.filter(Boolean).join('　')));
-        const actions = document.createElement('div');
-        actions.className = 'actions';
-        const addMarkButton = (labelZh, labelEn, value) => {
+        const controls = document.createElement('div');
+        controls.className = 'mark-group';
+        controls.setAttribute('role', 'group');
+        controls.setAttribute('aria-label', entry.name + ' 出缺勤 Attendance for ' + entry.name);
+        MARK_CHOICES.forEach(([labelZh, labelEn]) => {
           const button = document.createElement('button');
           setBi(button, labelZh, labelEn);
           button.type = 'button';
-          button.addEventListener('click', () => action(async () => {
-            showSession(await rpc('teacherMark', active.id, entry.sid, value));
-            if (rosterVisible) await loadRoster();
-          }));
-          actions.append(button);
-        };
-        if (!entry.present) addMarkButton('改為出席', 'Mark present', true);
-        if (!entry.excused) addMarkButton('設為請假', 'Mark excused', 'excused');
-        if (entry.present || entry.excused) addMarkButton('改為未到', 'Mark absent', false);
-        item.append(actions);
+          const current = entry.state === labelZh;
+          button.setAttribute('aria-pressed', String(current));
+          button.addEventListener('click', () => {
+            if (current) return;
+            action(async () => {
+              showSession(await rpc('teacherMark', active.id, entry.sid, labelZh));
+              if (rosterVisible) await loadRoster();
+            });
+          });
+          controls.append(button);
+        });
+        item.append(controls);
         list.append(item);
       });
       group.append(list);

@@ -840,7 +840,7 @@ test('第六輪 雙語：伺服器給老師頁的訊息是「中文一行、英�
   assert.match(lines[0], /已經有資料/);
   assert.match(lines[1], /^[\x20-\x7e\u2019]+$/, '第二行是英文');
   assert.throws(() => gas.as(TEACHER).call('teacherMark', session.id, 'S0000001', 'yes'),
-    (err) => /請選擇出席或未到。\nChoose present or absent\./.test(err.message));
+    (err) => /請選擇出席、遲到、缺席或請假。\nChoose present, late, absent, or excused\./.test(err.message));
   assert.throws(() => gas.as(mail('S0000001')).call('teacherBoot'),
     (err) => /只有老師可以使用這項功能。\nOnly teachers can use this\./.test(err.message));
   const note = logRows(gas, '場次')[0][12];
@@ -1483,6 +1483,8 @@ test('Issue #21：老師頁名單分組 0 人時顯示中英文提示「（無�
       }
     }
     addEventListener() {}
+    // QA：名單每一列改成四顆按鈕之後會用到 setAttribute（role、aria-label、aria-pressed）。
+    setAttribute(name, value) { this[name] = value; }
     get text() {
       return this.textContent + this.children.map(c => c.text).join('');
     }
@@ -1705,8 +1707,8 @@ test('老師頁點名名單：顯示已到／未到人數摘要、搜尋框與�
   assert.match(teacher, /搜尋學號或姓名/);
   assert.match(teacher, /Search ID or name/);
   assert.match(teacher, /data-roster-filter/);
-  assert.match(teacher, /改為出席/);
-  assert.match(teacher, /改為未到/);
+  // QA 整合 PR #23、#57 之後，每一列是「出席／遲到／缺席／請假」四顆按鈕。
+  assert.match(teacher, /const MARK_CHOICES = \[\['出席', 'Present'\], \['遲到', 'Late'\], \['缺席', 'Absent'\], \['請假', 'Excused'\]\]/);
   assert.match(teacher, /No matching students/);
 });
 
@@ -1899,7 +1901,7 @@ test('老師頁後台設定請假：寫入紀錄表與成績簿「請假」、�
 
   assert.equal(scan(gas, 'S0000001', session).kind, 'success');
   gas.advance(1000);
-  const marked = mark(gas, session, 'S0000003', 'excused');
+  const marked = mark(gas, session, 'S0000003', '請假');
   assert.equal(marked.syncPending, true, '設定請假後要排背景同步');
 
   const rosterOpen = gas.as(TEACHER).call('sessionRoster', session.id);
@@ -1929,7 +1931,7 @@ test('老師頁後台設定請假：寫入紀錄表與成績簿「請假」、�
   assert.deepEqual(column(grade(), col), [1, '', '請假', '', '', '', '', '']);
 
   // 收場之後老師也可以把別的學生設為請假
-  const afterClose = mark(gas, session, 'S0000005', 'excused');
+  const afterClose = mark(gas, session, 'S0000005', '請假');
   assert.equal(afterClose.written, 'live', afterClose.error);
   assert.deepEqual(column(grade(), col), [1, '', '請假', '', '請假', '', '', '']);
   assert.equal(without(grade(), col), before, '當天欄以外一格都不動');
@@ -1937,8 +1939,7 @@ test('老師頁後台設定請假：寫入紀錄表與成績簿「請假」、�
   // 老師頁與學生頁皆含中英文並列的請假介面
   const teacher = gas.as(TEACHER).page({});
   const student = gas.as(mail('S0000003')).page({ s: session.id, k: session.code });
-  assert.match(teacher, /設為請假/);
-  assert.match(teacher, /Mark excused/);
+  assert.match(teacher, /\['請假', 'Excused'\]/);
   assert.match(teacher, /請假/);
   assert.match(teacher, /Excused/);
   assert.match(student, /老師已為你登記請假/);
@@ -1950,7 +1951,7 @@ test('老師頁後台設請假後再改回出席與未到：成績簿依序變�
   const session = start(gas, bookId, timed(10));
 
   // 進行中：設請假 → 同步變「請假」→ 改為出席 → 同步變 1 → 改為未到 → 同步變 0
-  mark(gas, session, 'S0000003', 'excused');
+  mark(gas, session, 'S0000003', '請假');
   assert.equal(sync(gas, session).liveError, '');
   assert.equal(grade()[3][col], '請假');
 
@@ -1962,7 +1963,7 @@ test('老師頁後台設請假後再改回出席與未到：成績簿依序變�
   assert.equal(grade()[3][col], 1, '設請假後改為出席，成績簿要變成 1');
 
   gas.advance(1000);
-  mark(gas, session, 'S0000003', 'excused');
+  mark(gas, session, 'S0000003', '請假');
   sync(gas, session);
   assert.equal(grade()[3][col], '請假');
 
@@ -1983,14 +1984,14 @@ test('老師頁後台設請假後再改回出席與未到：成績簿依序變�
 
   // 收場之後：設請假 → 改為出席（1）→ 改為未到（0）一樣能改回來
   close(gas, session);
-  mark(gas, session, 'S0000004', 'excused');
+  mark(gas, session, 'S0000004', '請假');
   assert.equal(grade()[4][col], '請假');
   gas.advance(1000);
   const backPresent = mark(gas, session, 'S0000004', true);
   assert.equal(backPresent.error, '');
   assert.equal(grade()[4][col], 1, '收場後設請假再改為出席，成績簿要變成 1');
   gas.advance(1000);
-  mark(gas, session, 'S0000004', 'excused');
+  mark(gas, session, 'S0000004', '請假');
   assert.equal(grade()[4][col], '請假');
   gas.advance(1000);
   const backAbsent = mark(gas, session, 'S0000004', false);
@@ -2015,13 +2016,13 @@ test('老師頁名冊手動調整出缺勤狀態：開啟點名後與倒數結�
   mark(gas, session, 'S0000003', '缺席');
   mark(gas, session, 'S0000004', '請假');
 
-  assert.equal(statusOf('S0000001').status, '出席');
+  assert.equal(statusOf('S0000001').state, '出席');
   assert.equal(statusOf('S0000001').present, true);
-  assert.equal(statusOf('S0000002').status, '遲到');
+  assert.equal(statusOf('S0000002').state, '遲到');
   assert.equal(statusOf('S0000002').present, true);
-  assert.equal(statusOf('S0000003').status, '缺席');
+  assert.equal(statusOf('S0000003').state, '缺席');
   assert.equal(statusOf('S0000003').present, false);
-  assert.equal(statusOf('S0000004').status, '請假');
+  assert.equal(statusOf('S0000004').state, '請假');
   assert.equal(statusOf('S0000004').present, false);
 
   // 倒數計時結束後：依然可以手動修改並即時更新名冊
@@ -2033,12 +2034,176 @@ test('老師頁名冊手動調整出缺勤狀態：開啟點名後與倒數結�
   mark(gas, session, 'S0000003', '出席');
   mark(gas, session, 'S0000004', '遲到');
 
-  assert.equal(statusOf('S0000001').status, '請假');
+  assert.equal(statusOf('S0000001').state, '請假');
   assert.equal(statusOf('S0000001').present, false);
-  assert.equal(statusOf('S0000002').status, '缺席');
+  assert.equal(statusOf('S0000002').state, '缺席');
   assert.equal(statusOf('S0000002').present, false);
-  assert.equal(statusOf('S0000003').status, '出席');
+  assert.equal(statusOf('S0000003').state, '出席');
   assert.equal(statusOf('S0000003').present, true);
-  assert.equal(statusOf('S0000004').status, '遲到');
+  assert.equal(statusOf('S0000004').state, '遲到');
   assert.equal(statusOf('S0000004').present, true);
+});
+
+// ───────── QA 整合（2026-11-30）：請假與老師手動狀態收成一套（PR #23、#57，Issue #20、#37） ─────────
+
+const stateOf = (gas, session, sid) =>
+  gas.as(TEACHER).call('sessionRoster', session.id).list.find((entry) => entry.sid === sid);
+
+test('QA（PR #23＋#57）：點名進行中，四種狀態互相切換——名單狀態與成績簿那一格（1／1／0／請假）每一步都對', () => {
+  const { gas, bookId, grade, col } = fresh();
+  const session = start(gas, bookId, timed(10));
+  const row = 3;   // S0000003 在成績簿第 3 列資料
+  const steps = [
+    ['請假', '請假', '請假'], ['出席', '出席', 1], ['遲到', '遲到', 1], ['缺席', '缺席', 0],
+    ['請假', '請假', '請假'], ['缺席', '缺席', 0], ['遲到', '遲到', 1], ['請假', '請假', '請假'], ['出席', '出席', 1],
+  ];
+  for (const [choice, state, cell] of steps) {
+    gas.advance(1000);
+    const marked = mark(gas, session, 'S0000003', choice);
+    // 出席↔遲到成績簿都是 1，不用再寫；其他切換都要排一次背景同步。
+    assert.equal(marked.syncPending, grade()[row][col] !== cell, `${choice}：成績簿要變才排背景同步`);
+    const synced = sync(gas, session);
+    assert.equal(synced.liveError, '', `${choice}：即時寫入沒有停`);
+    assert.equal(synced.liveBlocked, 0, `${choice}：網頁寫的「請假」不算別的內容`);
+    assert.equal(stateOf(gas, session, 'S0000003').state, state, `改成${choice}之後名單狀態`);
+    assert.equal(grade()[row][col], cell, `改成${choice}之後成績簿那一格`);
+  }
+  const roster = gas.as(TEACHER).call('sessionRoster', session.id);
+  assert.equal(roster.present, 1);
+  assert.equal(roster.excused, 0);
+  assert.deepEqual(column(grade(), col), ['', '', 1, '', '', '', '', ''], '其他人的格子一直是空白');
+  assert.equal(tick(gas, session).presentCount, 1, '請假不算已簽到');
+});
+
+test('QA（PR #23＋#57）：點名結束後，四種狀態互相切換——每按一次只改那一格', () => {
+  const { gas, bookId, grade, col } = fresh();
+  const session = start(gas, bookId, timed(10));
+  scan(gas, 'S0000001', session);
+  close(gas, session);
+  const before = without(grade(), col);
+  for (const [choice, state, cell] of [
+    ['請假', '請假', '請假'], ['遲到', '遲到', 1], ['請假', '請假', '請假'], ['缺席', '缺席', 0],
+    ['請假', '請假', '請假'], ['出席', '出席', 1], ['缺席', '缺席', 0], ['出席', '出席', 1],
+  ]) {
+    gas.advance(1000);
+    const view = mark(gas, session, 'S0000004', choice);
+    assert.equal(view.error, '', `${choice}：沒有錯誤`);
+    assert.equal(view.written, 'live');
+    assert.equal(stateOf(gas, session, 'S0000004').state, state);
+    assert.equal(grade()[4][col], cell, `結束後改成${choice}`);
+  }
+  assert.deepEqual(column(grade(), col), [1, '', '', 1, '', '', '', '']);
+  assert.equal(without(grade(), col), before, '當天欄以外一格都不動');
+});
+
+test('QA（PR #23）：老師自己在試算表打的「請假」不被動到——進行中、結束時、結束後都一樣', () => {
+  const { gas, bookId, grade, col } = fresh();
+  grade()[2][col] = '請假';   // S0000002：老師開場前自己在成績簿打的
+  grade()[5][col] = '請假';   // S0000005：同上
+  const session = start(gas, bookId, timed(10));
+  scan(gas, 'S0000005', session);                // 學生自己掃
+  mark(gas, session, 'S0000002', '出席');         // 老師在網頁上標出席
+  const synced = sync(gas, session);
+  assert.equal(grade()[2][col], '請假', '紀錄裡沒有老師請假：手打的字不碰');
+  assert.equal(grade()[5][col], '請假');
+  assert.equal(synced.liveBlocked, 2, '投影頁講出有 2 格是別的內容');
+  const closed = close(gas, session);
+  assert.equal(grade()[2][col], '請假');
+  assert.deepEqual(closed.mismatches, [3, 6], '結束時提醒老師核對試算表第 3、6 列');
+  const after = mark(gas, session, 'S0000002', '缺席');
+  assert.equal(grade()[2][col], '請假', '結束後再改也不碰');
+  assert.match(after.error, /已經是別的內容/);
+  assert.equal(stateOf(gas, session, 'S0000002').state, '缺席', '紀錄照記，名單照老師的決定');
+});
+
+test('QA（PR #23＋#57）：老師標了缺席或請假，學生自己再掃不算數（快取被清掉也一樣）；老師標的遲到也不會被學生再掃蓋成準時', () => {
+  const { gas, bookId, grade, col } = fresh();
+  const session = start(gas, bookId, timed(10));
+  scan(gas, 'S0000001', session);
+  mark(gas, session, 'S0000001', '缺席');
+  mark(gas, session, 'S0000002', '請假');
+  mark(gas, session, 'S0000003', '遲到');
+  assert.equal(scan(gas, 'S0000001', session).kind, 'cancelled');
+  assert.equal(scan(gas, 'S0000002', session).kind, 'excused');
+  assert.equal(scan(gas, 'S0000003', session).kind, 'duplicate');
+  gas.cache.clear();
+  gas.advance(1000);
+  for (const sid of ['S0000001', 'S0000002', 'S0000003']) scan(gas, sid, session);
+  assert.equal(stateOf(gas, session, 'S0000001').state, '缺席');
+  assert.equal(stateOf(gas, session, 'S0000002').state, '請假');
+  assert.equal(stateOf(gas, session, 'S0000003').state, '遲到', '老師的決定算數');
+  sync(gas, session);
+  assert.deepEqual(column(grade(), col).slice(0, 3), [0, '請假', 1]);
+  close(gas, session);
+  assert.deepEqual(column(grade(), col).slice(0, 3), [0, '請假', 1]);
+});
+
+test('QA（PR #23＋#57）：還沒簽到的人狀態是空的（成績簿空白，不是缺席）；舊版老師頁送的 true／false 照收；亂送的擋下', () => {
+  const { gas, bookId, grade, col } = fresh();
+  const session = start(gas, bookId, timed(10));
+  assert.equal(stateOf(gas, session, 'S0000006').state, '');
+  mark(gas, session, 'S0000006', true);
+  assert.equal(stateOf(gas, session, 'S0000006').state, '出席');
+  mark(gas, session, 'S0000006', false);
+  assert.equal(stateOf(gas, session, 'S0000006').state, '缺席');
+  for (const bad of ['excused', 'present', '', null, 1]) {
+    assert.throws(() => mark(gas, session, 'S0000006', bad), /請選擇出席、遲到、缺席或請假/);
+  }
+  sync(gas, session);
+  assert.equal(grade()[6][col], 0);
+});
+
+test('QA（PR #23＋#57＋#28）：累計出席——老師標遲到算出席也算遲到；請假、缺席不算出席', () => {
+  const { gas, bookId } = fresh();
+  const day1 = start(gas, bookId, timed(10));
+  mark(gas, day1, 'S0000001', '遲到');
+  mark(gas, day1, 'S0000002', '請假');
+  mark(gas, day1, 'S0000003', '缺席');
+  collect(gas, day1);
+  gas.setNow(NOW + DAY);
+  const day2 = start(gas, bookId, timed(10));
+  const totals = (sid) => { const r = scan(gas, sid, day2); return [r.totalCount, r.lateCount]; };
+  assert.deepEqual(totals('S0000001'), [2, 1]);
+  assert.deepEqual(totals('S0000002'), [1, 0]);
+  assert.deepEqual(totals('S0000003'), [1, 0]);
+});
+
+test('QA（PR #23＋#57）：老師頁名單——每列四顆按鈕中英並列、目前狀態按下去、手機寬度排得下；請假有自己的分組與篩選', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  for (const want of ['id="roster-filter-excused"', '請假 <span class="en" lang="en">Excused</span>',
+    "'已到 ' + presentAll.length + ' 人・請假 ' + excusedAll.length", '.mark-group { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));',
+    'button[aria-pressed="true"]', "'老師補登遲到': 'Marked late by teacher'", "'老師請假': 'Marked excused by teacher'"]) {
+    assert.ok(teacher.includes(want), `老師頁少了 ${want}`);
+  }
+  assert.ok(!/#[0-9a-f]{6}/i.test(teacher.match(/\.mark-group[^\n]*/g).join('\n')), '按鈕顏色用 CSS 變數');
+
+  // 把 rosterGroup 拿出來跑：請假的人「請假」那顆按下去，其他三顆沒有；按下去的那顆再按不會送出。
+  const source = teacher.match(/function rosterGroup\([\s\S]*?\n    \}/)[0];
+  const made = [];
+  const el = (tag) => {
+    const node = { tag, children: [], attrs: {}, listeners: {}, textContent: '', className: '',
+      append(...items) { this.children.push(...items); }, setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener(name, fn) { this.listeners[name] = fn; } };
+    made.push(node);
+    return node;
+  };
+  const calls = [];
+  const sandbox = {
+    document: { createElement: el }, element: (tag, text) => Object.assign(el(tag), { textContent: text }),
+    bi: (zh, en) => zh + ' ' + en, setBi: (node, zh, en) => { node.textContent = zh + ' ' + en; },
+    statusText: (s) => s, action: (task) => { calls.push('action'); }, rpc: () => {}, active: { id: 'x' },
+  };
+  vm.runInNewContext(source + '\nthis.rosterGroup = rosterGroup;', sandbox);
+  sandbox.rosterGroup(['請假', 'Excused'], [{ sid: 'S1', name: '甲', state: '請假', status: '老師請假', time: '10:00:00' }]);
+  const buttons = made.filter((node) => node.tag === 'button');
+  assert.deepEqual(buttons.map((b) => b.textContent), ['出席 Present', '遲到 Late', '缺席 Absent', '請假 Excused']);
+  assert.deepEqual(buttons.map((b) => b.attrs['aria-pressed']), ['false', 'false', 'false', 'true']);
+  const group = made.find((node) => node.className === 'mark-group');
+  assert.equal(group.attrs.role, 'group');
+  assert.match(group.attrs['aria-label'], /出缺勤 Attendance for/);
+  buttons[3].listeners.click();
+  assert.equal(calls.length, 0, '目前的狀態再按不送');
+  buttons[0].listeners.click();
+  assert.equal(calls.length, 1, '按別的狀態才送');
 });

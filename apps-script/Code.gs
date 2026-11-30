@@ -395,28 +395,26 @@ function reopenSessionLocked_(session, settings) {
   return sessionView_(session);
 }
 
+// 名單每一列的 state：出席、遲到、缺席、請假，或空字串（還沒簽到、老師也還沒標；成績簿那一格是空白、不是 0）。
+// 缺席、請假是老師標的；出席、遲到可能是學生自己掃的，也可能是老師標的（看 status）。
 function sessionRoster(sessionId) {
   requireTeacher_();
   const session = requiredSession_(sessionId);
   const { roster, checkins } = sessionRecords_(session);
-  const cancellations = new Map();
-  const excusedEntries = new Map();
-  checkins.forEach(entry => {
-    if (entry.status === '老師取消' || entry.status === '缺席' || entry.status === '請假') {
-      cancellations.set(entry.sid, entry);
-    } else if (entry.status === '老師請假') excusedEntries.set(entry.sid, entry);
-  });
+  const decisions = teacherDecisions_(checkins);
   const present = presentSet_(checkins);
-  const excused = excusedSids_(checkins);
   const list = roster.map(person => {
     const isPresent = hasAttendance_(present, person.sid);
-    const isExcused = !isPresent && excused.has(person.sid);
-    const entry = isPresent ? present[person.sid] : isExcused ? excusedEntries.get(person.sid) : cancellations.get(person.sid);
+    const entry = isPresent ? present[person.sid] : decisions.get(person.sid);
+    const isExcused = !isPresent && Boolean(entry) && entry.status === '老師請假';
+    const state = isPresent ? (isLateStatus_(entry.status) ? '遲到' : '出席')
+      : isExcused ? '請假' : entry ? '缺席' : '';
     return {
       sid: person.sid,
       name: person.name,
       present: isPresent,
       excused: isExcused,
+      state,
       status: entry ? entry.status : '',
       time: entry ? taipeiTime_(entry.timeMs) : '',
     };
@@ -429,23 +427,16 @@ function sessionRoster(sessionId) {
   };
 }
 
-function teacherMark(sessionId, sid, statusOrPresent) {
+// mark：'出席'、'遲到'、'缺席'、'請假' 之一；舊版老師頁送的 true／false 當成出席／缺席（QA 整合 PR #23、#57）。
+// 點名進行中與結束後都可以按，四種之間可以互相改。
+function teacherMark(sessionId, sid, mark) {
   requireTeacher_();
-  const MANUAL_STATUS_PRESENT = { '出席': true, '遲到': true, '缺席': false, '請假': false };
-  let present;
-  let action;
-  if (typeof statusOrPresent === 'boolean') {
-    present = statusOrPresent;
-    action = present ? '老師補登' : '老師取消';
-  } else if (typeof statusOrPresent === 'string' && Object.prototype.hasOwnProperty.call(MANUAL_STATUS_PRESENT, statusOrPresent)) {
-    present = MANUAL_STATUS_PRESENT[statusOrPresent];
-    action = statusOrPresent;
-  } else if (statusOrPresent === 'excused') {
-    present = false;
-    action = '老師請假';
-  } else {
-    throw new Error(bi_('請選擇出席或未到。', 'Choose present or absent.'));
+  const choice = mark === true ? '出席' : mark === false ? '缺席' : mark;
+  if (typeof choice !== 'string' || !Object.prototype.hasOwnProperty.call(TEACHER_MARKS, choice)) {
+    throw new Error(bi_('請選擇出席、遲到、缺席或請假。', 'Choose present, late, absent, or excused.'));
   }
+  const action = TEACHER_MARKS[choice];
+  const present = TEACHER_PRESENT_.includes(action);
   const isExcused = action === '老師請假';
   return locked_(() => {
     const session = requiredSession_(sessionId);
