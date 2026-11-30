@@ -96,7 +96,7 @@
     #countdown { font-size: clamp(2rem, 5vw, 4rem); font-weight: 650; margin: .5rem 0 0; }
     #started { font-size: clamp(1.1rem, 2.5vw, 1.75rem); font-weight: 650; margin: .5rem 0; }
     #attendance { font-size: clamp(1.1rem, 2.5vw, 1.75rem); font-weight: 700; font-variant-numeric: tabular-nums; }
-        #attendance-progress {
+    #attendance-progress {
       width: min(100%, 24rem);
       height: .9rem;
       margin: .55rem auto .2rem;
@@ -237,14 +237,8 @@
           <p id="countdown" role="timer" aria-label="剩餘時間 Time left" hidden></p>
           <p id="started"></p>
           <p id="attendance"></p>
-                    <div
-            id="attendance-progress"
-            role="progressbar"
-            aria-label="全班簽到進度"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            aria-valuenow="0"
-          >
+          <div id="attendance-progress" role="progressbar" aria-label="簽到進度 Attendance progress"
+            aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
             <div id="attendance-progress-fill"></div>
           </div>
           <p id="attendance-percent">0%</p>
@@ -675,17 +669,13 @@
       const attendance = ['已簽到 ' + session.presentCount + '／名冊 ' + session.rosterCount,
         'Checked in ' + session.presentCount + ' / Roster ' + session.rosterCount];
       setBi(byId('attendance'), ...attendance);
-            const rosterCount = Number(session.rosterCount) || 0;
+      // 簽到進度條（Issue #3，PR #10）：名冊 0 人時算 0%，超過 100% 也只畫到滿。
+      const rosterCount = Number(session.rosterCount) || 0;
       const presentCount = Number(session.presentCount) || 0;
-
       const attendancePercent = rosterCount > 0
         ? Math.min(100, Math.max(0, Math.round(presentCount / rosterCount * 100)))
         : 0;
-
-      byId('attendance-progress').setAttribute(
-        'aria-valuenow',
-        String(attendancePercent)
-      );
+      byId('attendance-progress').setAttribute('aria-valuenow', String(attendancePercent));
       byId('attendance-progress-fill').style.width = attendancePercent + '%';
       byId('attendance-percent').textContent = attendancePercent + '%';
       showLiveStatus(session);
