@@ -202,10 +202,10 @@
       if (result.bookName) fields.push(detail(['課程', 'Course'], result.bookName));
       if (result.date) fields.push(detail(['日期', 'Date'], result.date));
       if (verified && result.time) {
-              if (result.kind === 'closed' && result.closeTime) {
+        fields.push(detail(result.kind === 'duplicate' ? ['首次簽到', 'First check-in'] : ['簽到時間', 'Checked in at'], result.time, true));
+            if (result.kind === 'closed' && result.closeTime) {
         fields.push(detail(['結束時間', 'Closed at'], result.closeTime, true));
       }
-        fields.push(detail(result.kind === 'duplicate' ? ['首次簽到', 'First check-in'] : ['簽到時間', 'Checked in at'], result.time, true));
       }
       if (verified && result.sid) fields.push(detail(['學號', 'Student ID'], result.sid));
       if (verified && result.name) fields.push(detail(['姓名', 'Name'], result.name));
