@@ -167,9 +167,11 @@
       error: {title: ['目前無法確認簽到', 'We couldn’t confirm your check-in'], message: ['請重新掃碼或在下方再試一次。', 'Scan again, or try again below.'], allowManual: true}
     };
 
+    // value 可以是字串，或 [中文, English]（中英並列，英文那段標 lang="en"）。
     function detail(label, value, isTime = false) {
       const row = document.createElement('div');
-      const description = element('dd', value);
+      const description = element('dd', Array.isArray(value) ? '' : value);
+      if (Array.isArray(value)) description.append(bi(...value));
       if (isTime) description.className = 'timestamp';
       const term = document.createElement('dt');
       term.append(bi(...label));
@@ -220,8 +222,9 @@
       }
       if (result.kind === 'success' && Number.isInteger(result.totalCount)) {
         const late = Number.isInteger(result.lateCount) ? result.lateCount : 0;
+        const times = result.totalCount === 1 ? ' time' : ' times';
         fields.push(detail(['累計出席', 'Attendance so far'],
-          result.totalCount + ' 次（遲到 ' + late + ' 次） ' + result.totalCount + ' times (' + late + ' late)'));
+          [result.totalCount + ' 次（遲到 ' + late + ' 次）', result.totalCount + times + ' (' + late + ' late)']));
       }
       details.replaceChildren(...fields);
       details.hidden = !fields.length;

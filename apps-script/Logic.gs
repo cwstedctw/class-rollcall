@@ -130,6 +130,19 @@ function attendanceTotals_(rows, bookName, sid) {
   return { totalCount, lateCount };
 }
 
+/**
+ * 學生簽到成功後附帶的兩個數字（QA 整合 PR #45 與 PR #28）：
+ *   presentCount＝這一場名冊上目前已簽到幾人；totalCount／lateCount＝這位學生這門課累計出席幾場、其中遲到幾場。
+ * rows＝「簽到」分頁整張的資料列（不含表頭），呼叫的人只讀一次，兩個數字都從這裡算。
+ */
+function checkinExtras_(rows, session, roster, sid) {
+  const mine = rows.filter(row => row[1] === session.id)
+    .map(row => ({ timeMs: new Date(row[0]).getTime(), sid: normSid_(row[4]), status: row[6] }))
+    .sort((a, b) => a.timeMs - b.timeMs);
+  const presentCount = summary_(roster, presentSet_(mine)).present;
+  return Object.assign({ presentCount }, attendanceTotals_(rows, safeCell_(session.bookName), sid));
+}
+
 function presentSet_(checkins) {
   const present = {};
   const cancelled = new Set();

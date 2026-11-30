@@ -1777,3 +1777,40 @@ test('Issue #24：累計次數照老師最後的決定算——老師取消的�
   assert.equal(toppedUp.totalCount, 2, '老師補登的第一天算出席');
   assert.equal(toppedUp.lateCount, 1, '補登那天不算遲到，只有今天遲到');
 });
+
+test('QA（PR #45＋#28）：全班已簽到人數與累計出席共用一次讀取；算不出來時簽到照樣成功', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId);
+  scan(gas, 'S0000002', session);
+  const sheet = gas.books.get(gas.props.get('LOG_SHEET_ID')).getSheetByName('簽到');
+  let reads = 0;
+  const [getRange, getDataRange] = [sheet.getRange, sheet.getDataRange];
+  sheet.getRange = (...args) => {
+    const range = getRange(...args);
+    const getValues = range.getValues;
+    range.getValues = () => { reads++; return getValues(); };
+    return range;
+  };
+  sheet.getDataRange = () => sheet.getRange(1, 1, Math.max(sheet.getLastRow(), 1), Math.max(sheet.getLastColumn(), 1));
+  const ok = scan(gas, 'S0000001', session);
+  assert.equal(ok.kind, 'success');
+  assert.equal(ok.presentCount, 2);
+  assert.equal(ok.totalCount, 1);
+  assert.equal(reads, 1, `一次簽到只讀「簽到」分頁一次（讀了 ${reads} 次）`);
+  Object.assign(sheet, { getRange, getDataRange });
+
+  // 算這兩個數字的地方壞掉：學生還是簽到成功、紀錄有寫，只是不顯示這兩個數字。
+  const original = gas.ctx.checkinExtras_;
+  gas.ctx.checkinExtras_ = () => { throw new Error('壞掉了'); };
+  const still = scan(gas, 'S0000003', session);
+  gas.ctx.checkinExtras_ = original;
+  assert.equal(still.kind, 'success');
+  assert.equal(still.presentCount, undefined);
+  assert.equal(still.totalCount, undefined);
+  assert.ok(logRows(gas, '簽到').some((row) => row[4] === 'S0000003'), '簽到紀錄照寫');
+  assert.equal(tick(gas, session).presentCount, 3);
+
+  const page = gas.as(mail('S0000001')).page({});
+  assert.match(page, /\['累計出席', 'Attendance so far'\]/);
+  assert.match(page, /if \(Array\.isArray\(value\)\) description\.append\(bi\(\.\.\.value\)\)/, '累計出席的英文另外標 lang="en"');
+});

@@ -988,8 +988,7 @@ function recordStudentCheckin_(session, email, sid, source) {
   const student = roster.find(person => person.sid === sid);
   if (!student && isTeacher_(email)) return studentResult_('teacherTest');
 
-  const book = sessionLogBook_(session);
-  const sheet = book.getSheetByName('簽到');
+  const sheet = sessionLogBook_(session).getSheetByName('簽到');
   // Check the authoritative state after resolving the roster and opening the log.
   staleProps_();
   const fresh = readSession_(session.id);
@@ -1003,17 +1002,15 @@ function recordStudentCheckin_(session, email, sid, source) {
     return studentResult_('notInRoster');
   }
   if (!rememberFirstCheckin_(key, checkedAt)) return studentResult_('cancelled');
-  const checkins = readCheckins_(fresh, book);
-  const present = presentSet_(checkins);
-  const presentCount = summary_(roster, present).present;
-  // Issue #24：順便告訴學生這門課累計出席幾次（剛剛這一筆已經寫進去了）。讀不到就不顯示，不影響簽到。
-  let totals = {};
+  // Issue #32（PR #45）全班已簽到人數、Issue #24（PR #28）累計出席次數：兩個數字共用同一次讀取（整張「簽到」分頁）。
+  // 剛剛這一筆已經寫進去了。讀不到或算不出來就不顯示，簽到本身照樣成功。
+  let extras = {};
   try {
-    totals = attendanceTotals_(sheet.getDataRange().getValues().slice(1), fresh.bookName, sid);
-  } catch (err) { /* 累計次數只是附帶資訊 */ }
+    extras = checkinExtras_(sheet.getDataRange().getValues().slice(1), fresh, roster, sid);
+  } catch (err) { /* 這兩個數字只是附帶資訊 */ }
   return studentResult_('success', Object.assign(details, {
-    time: taipeiTime_(checkedAt), sid, name: student.name, status, presentCount,
-  }, totals));
+    time: taipeiTime_(checkedAt), sid, name: student.name, status,
+  }, extras));
 }
 
 function checkinCacheKey_(id, sid) {
