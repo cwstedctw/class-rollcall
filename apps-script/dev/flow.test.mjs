@@ -1822,3 +1822,11 @@ test('改善學生簽到頁面的操作提示：頁面要清楚說明需輸入�
   assert.match(student, /請輸入學號/);
   assert.match(student, /老師提供的 6 碼驗證碼/);
 });
+
+test('內建瀏覽器警示（#52）：學生頁主動偵測 LINE / FB / IG 並顯示中英文雙語提醒', () => {
+  const { gas } = fresh();
+  const student = gas.as(mail('S0000001')).page({});
+  assert.match(student, /id="inapp-warning"/);
+  assert.match(student, /Line\\\/\|FBAN\|FBAV\|Instagram/);
+  assert.match(student, /Chrome \/ Safari/);
+});
