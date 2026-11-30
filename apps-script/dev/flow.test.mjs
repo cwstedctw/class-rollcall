@@ -1380,3 +1380,87 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+test('新增功能 1：老師頁與學生頁皆顯示點名結束時間（中英文並列）', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(5));
+  assert.equal(session.closesAtMs, NOW + 5 * 60_000);
+  const extended = extend(gas, session, 2);
+  assert.equal(extended.closesAtMs, NOW + 7 * 60_000);
+
+  gas.setNow(extended.closesAtMs);
+  const studentHtml = gas.as(mail('S0000001')).page({ s: session.id, k: session.code });
+  const result = pageResult(studentHtml);
+  assert.equal(result.kind, 'closed');
+  assert.equal(result.closeTime, '10:07:00');
+  assert.match(studentHtml, /result\.kind === 'closed' && result\.closeTime/);
+  assert.match(studentHtml, /結束時間/);
+  assert.match(studentHtml, /Closed at/);
+
+  const teacherHtml = gas.as(TEACHER).page({});
+  assert.match(teacherHtml, /結束時間/);
+  assert.match(teacherHtml, /Closes at/);
+  assert.match(teacherHtml, /id="closed-time"/);
+  assert.match(teacherHtml, /Closed at/);
+});
+
+test('新增功能 2：後台將出席狀況改為「請假」，同步寫入成績簿、學生重掃不覆蓋、收場後也能改', () => {
+  const { gas, bookId, grade, col } = fresh();
+  const before = without(grade(), col);
+  const session = start(gas, bookId, timed(10));
+
+  assert.equal(scan(gas, 'S0000001', session).kind, 'success');
+  gas.advance(1000);
+  const marked = mark(gas, session, 'S0000003', 'excused');
+  assert.equal(marked.syncPending, true);
+
+  const rosterOpen = gas.as(TEACHER).call('sessionRoster', session.id);
+  const s3 = rosterOpen.list.find((p) => p.sid === 'S0000003');
+  assert.equal(s3.present, false);
+  assert.equal(s3.excused, true);
+  assert.equal(s3.status, '老師請假');
+  assert.equal(rosterOpen.excused, 1);
+
+  const synced = sync(gas, session);
+  assert.equal(synced.liveError, '');
+  assert.equal(synced.liveBlocked, 0);
+  assert.deepEqual(column(grade(), col), [1, '', '請假', '', '', '', '', '']);
+
+  assert.equal(scan(gas, 'S0000003', session).kind, 'excused');
+  gas.cache.clear();
+  gas.advance(1000);
+  scan(gas, 'S0000003', session);
+  const afterClear = gas.as(TEACHER).call('sessionRoster', session.id).list.find((p) => p.sid === 'S0000003');
+  assert.equal(afterClear.present, false);
+  assert.equal(afterClear.excused, true);
+
+  const closed = close(gas, session);
+  assert.equal(closed.written, 'live', closed.error);
+  assert.equal(closed.error, '');
+  assert.deepEqual(column(grade(), col), [1, '', '請假', '', '', '', '', '']);
+
+  const afterClose = mark(gas, session, 'S0000005', 'excused');
+  assert.equal(afterClose.written, 'live', afterClose.error);
+  assert.deepEqual(column(grade(), col), [1, '', '請假', '', '請假', '', '', '']);
+  assert.equal(without(grade(), col), before);
+
+  const studentHtml = gas.as(mail('S0000003')).page({ s: session.id, k: session.code });
+  assert.match(studentHtml, /老師已為你登記請假/);
+  assert.match(studentHtml, /marked you as excused/);
+});
+
+test('新增功能 3：老師頁名單可一鍵檢視出席、缺席與請假學生，並提供搜尋與手動修改按鈕', () => {
+  const { gas } = fresh();
+  const teacherHtml = gas.as(TEACHER).page({});
+  assert.match(teacherHtml, /id="roster-summary"/);
+  assert.match(teacherHtml, /id="roster-search"/);
+  assert.match(teacherHtml, /data-roster-filter="all"/);
+  assert.match(teacherHtml, /data-roster-filter="present"/);
+  assert.match(teacherHtml, /data-roster-filter="excused"/);
+  assert.match(teacherHtml, /data-roster-filter="absent"/);
+  assert.match(teacherHtml, /設為請假/);
+  assert.match(teacherHtml, /Mark excused/);
+  assert.match(teacherHtml, /改為出席/);
+  assert.match(teacherHtml, /改為未到/);
+  assert.match(teacherHtml, /No matching students/);
+});

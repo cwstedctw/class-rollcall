@@ -147,7 +147,7 @@
       '如果手機同時登入個人 Gmail，請改用只登入東華帳號的瀏覽器或無痕視窗，再掃一次。',
       'If your phone is also signed in to a personal Gmail, open a browser or private window signed in only to your NDHU account, then scan again.'
     ];
-    const statusLabels = {'準時': 'On time', '遲到': 'Late', '老師補登': 'Marked by teacher', '老師取消': 'Cancelled by teacher'};
+    const statusLabels = {'準時': 'On time', '遲到': 'Late', '老師補登': 'Marked by teacher', '老師取消': 'Cancelled by teacher', '老師請假': 'Excused'};
     const results = {
       unauthorized: {title: ['請改用東華 Google 帳號', 'Please use your NDHU Google account'], message: ['這支手機現在用的 Google 帳號不是東華的，系統認不出你是誰，所以還沒簽到。', 'This phone is using a Google account that isn’t from NDHU, so we can’t tell who you are. You are not checked in yet.'], tone: 'alert'},
       closed: {title: ['這場點名已經結束', 'This roll call has closed'], message: ['現在已經不能簽到。需要補登請當面找老師。', 'Check-in is no longer open. If you need to be marked present, talk to your teacher in person.']},
@@ -155,6 +155,7 @@
       wrong: {title: ['QR 過期或簽到碼有誤', 'QR expired or wrong code'], message: ['請重新掃投影幕上的 QR，或在下方輸入 6 碼。', 'Scan the QR on the screen again, or enter the 6-character code below.'], allowManual: true},
       duplicate: {title: ['你已經簽到了', 'Already checked in'], tone: 'good'},
       cancelled: {title: ['老師已將你這堂改為未到，請當面找老師。', 'Your teacher marked you absent for this class. Please talk to your teacher in person.'], tone: 'alert'},
+      excused: {title: ['老師已為你登記請假', 'Your teacher marked you as excused'], message: ['若你已到課需要改為出席，請當面找老師。', 'If you are in class and need to be marked present, please talk to your teacher in person.']},
       notInRoster: {title: ['你不在這門課的名冊上', 'You’re not on this course’s roster'], message: ['已記下來，請下課找老師。', 'We’ve noted it. Please see your teacher after class.']},
       success: {title: ['簽到成功', 'Checked in'], tone: 'good'},
       queued: {title: ['排隊中，請稍候', 'In line, please wait…']},
@@ -203,6 +204,9 @@
       if (result.date) fields.push(detail(['日期', 'Date'], result.date));
       if (verified && result.time) {
         fields.push(detail(result.kind === 'duplicate' ? ['首次簽到', 'First check-in'] : ['簽到時間', 'Checked in at'], result.time, true));
+      }
+      if (result.kind === 'closed' && result.closeTime) {
+        fields.push(detail(['結束時間', 'Closed at'], result.closeTime, true));
       }
       if (verified && result.sid) fields.push(detail(['學號', 'Student ID'], result.sid));
       if (verified && result.name) fields.push(detail(['姓名', 'Name'], result.name));

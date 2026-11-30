@@ -109,6 +109,9 @@
       border-bottom: 1px solid var(--line);
     }
     .roster-list { margin: 0; padding: 0; list-style: none; }
+    .roster-toolbar { display: grid; gap: .65rem; }
+    #roster-summary { font-weight: 700; font-variant-numeric: tabular-nums; }
+    .roster-empty { color: var(--muted); }
     dialog { max-width: min(28rem, 100% - 2rem); color: var(--text); }
     dialog::backdrop { background: #112420ad; }
     @media (max-width: 40rem) {
@@ -213,6 +216,7 @@
       </div>
       <div id="closed" class="card stack" hidden>
         <h3>點名已結束 <span class="en" lang="en">Roll call closed</span></h3>
+        <p id="closed-time"></p>
         <p id="closed-attendance"></p>
         <p id="write-result" role="status"></p>
         <p id="write-error" class="problem" role="alert" hidden></p>
@@ -224,7 +228,21 @@
         <button type="button" id="top-up" class="primary" hidden></button>
         <button type="button" id="show-roster" aria-expanded="false" aria-controls="roster">看名單 <span class="en" lang="en">View roster</span></button>
       </div>
-      <section id="roster" class="card stack" aria-label="點名名單 Roster" hidden></section>
+      <section id="roster" class="card stack" aria-label="點名名單 Roster" hidden>
+        <div class="roster-toolbar">
+          <p id="roster-summary"></p>
+          <label><span class="label-text">搜尋學號或姓名手動修改出席 <span class="en" lang="en">Search ID or name to mark attendance</span></span>
+            <input type="search" id="roster-search" placeholder="輸入學號或姓名 · Enter ID or name" autocomplete="off">
+          </label>
+          <div class="actions" role="group" aria-label="一鍵篩選名單 Filter roster">
+            <button type="button" id="roster-filter-all" data-roster-filter="all" aria-pressed="true">全部 <span class="en" lang="en">All</span></button>
+            <button type="button" id="roster-filter-present" data-roster-filter="present" aria-pressed="false">出席 <span class="en" lang="en">Present</span></button>
+            <button type="button" id="roster-filter-excused" data-roster-filter="excused" aria-pressed="false">請假 <span class="en" lang="en">Excused</span></button>
+            <button type="button" id="roster-filter-absent" data-roster-filter="absent" aria-pressed="false">缺席 <span class="en" lang="en">Absent</span></button>
+          </div>
+        </div>
+        <div id="roster-groups" class="stack"></div>
+      </section>
     </section>
 
     <dialog id="roster-confirm" class="card" aria-labelledby="roster-confirm-title">
@@ -257,7 +275,7 @@
       return fragment;
     }
     const setBi = (el, zh, en) => el.replaceChildren(bi(zh, en));
-    const statusLabels = {'準時': 'On time', '遲到': 'Late', '老師補登': 'Marked by teacher', '老師取消': 'Cancelled by teacher'};
+    const statusLabels = {'準時': 'On time', '遲到': 'Late', '老師補登': 'Marked by teacher', '老師取消': 'Cancelled by teacher', '老師請假': 'Excused'};
     const statusText = status => statusLabels[status] ? status + ' ' + statusLabels[status] : status;
     const POLL_INTERVAL_MS = 2000;
     // 連續 2 分鐘「已簽到」人數沒變，輪詢拉長到 10 秒；人數一變或老師按任何按鈕就回到 2 秒（規格 5.6 第 11 點）。
@@ -271,6 +289,9 @@
     const qr = byId('qr');
     let active = null;
     let rosterVisible = false;
+    let rosterEntries = [];
+    let rosterFilter = 'all';
+    let rosterQuery = '';
     let working = false;
     let syncing = false;
     let pollError = false;
@@ -443,11 +464,15 @@
       drawQR();
     }
 
-    // 投影頁：設了分鐘數就大字倒數，不限就寫「開到今天 24:00」；兩種都顯示開始時間（台北時間，規格 5.7 第 7 點）。
+    // 投影頁：設了分鐘數就大字倒數並顯示開始與結束時間，不限就寫「開到今天 24:00」（台北時間）。
     function showStarted(session) {
-      const time = taipeiClock.format(new Date(session.openedAtMs));
-      if (session.durationMin > 0) setBi(byId('started'), '開始時間 ' + time, 'Started at ' + time);
-      else setBi(byId('started'), '開始時間 ' + time + '・開到今天 24:00', 'Started at ' + time + ' · open until midnight');
+      const startTime = taipeiClock.format(new Date(session.openedAtMs));
+      if (session.durationMin > 0) {
+        const closeTime = taipeiClock.format(new Date(session.closesAtMs));
+        setBi(byId('started'), '開始時間 ' + startTime + '・結束時間 ' + closeTime, 'Started at ' + startTime + ' · Closes at ' + closeTime);
+      } else {
+        setBi(byId('started'), '開始時間 ' + startTime + '・開到今天 24:00', 'Started at ' + startTime + ' · open until midnight');
+      }
     }
 
     function updateClock() {
@@ -464,7 +489,14 @@
     function setRosterVisible(visible) {
       rosterVisible = visible;
       byId('roster').hidden = !visible;
-      if (!visible) byId('roster').replaceChildren();
+      if (!visible) {
+        rosterEntries = [];
+        rosterFilter = 'all';
+        rosterQuery = '';
+        byId('roster-search').value = '';
+        byId('roster-summary').replaceChildren();
+        byId('roster-groups').replaceChildren();
+      }
       const button = byId('show-roster');
       if (visible) setBi(button, '關閉名單', 'Hide roster'); else setBi(button, '看名單', 'View roster');
       button.setAttribute('aria-expanded', String(visible));
@@ -565,6 +597,8 @@
       updateClock();
 
       byId('code').textContent = '';
+      const endedAt = taipeiClock.format(new Date(session.closesAtMs));
+      setBi(byId('closed-time'), '結束時間 ' + endedAt, 'Closed at ' + endedAt);
       setBi(byId('closed-attendance'), ...attendance);
       setBi(byId('write-result'), ...writeOutcome(session));
       const rows = session.mismatches?.length
@@ -574,15 +608,57 @@
       setBi(byId('top-up'), '把這 ' + session.upgradeCount + ' 位補成 1', 'Set these ' + session.upgradeCount + ' to 1');
     }
 
+    function renderRoster() {
+      const presentAll = rosterEntries.filter(entry => entry.present);
+      const excusedAll = rosterEntries.filter(entry => entry.excused);
+      const absentAll = rosterEntries.filter(entry => !entry.present && !entry.excused);
+      setBi(
+        byId('roster-summary'),
+        '出席 ' + presentAll.length + ' 人・請假 ' + excusedAll.length + ' 人・缺席 ' + absentAll.length + ' 人（共 ' + rosterEntries.length + ' 人）',
+        'Present ' + presentAll.length + ' · Excused ' + excusedAll.length + ' · Absent ' + absentAll.length + ' (Total ' + rosterEntries.length + ')'
+      );
+      setBi(byId('roster-filter-all'), '全部（' + rosterEntries.length + '）', 'All (' + rosterEntries.length + ')');
+      setBi(byId('roster-filter-present'), '出席（' + presentAll.length + '）', 'Present (' + presentAll.length + ')');
+      setBi(byId('roster-filter-excused'), '請假（' + excusedAll.length + '）', 'Excused (' + excusedAll.length + ')');
+      setBi(byId('roster-filter-absent'), '缺席（' + absentAll.length + '）', 'Absent (' + absentAll.length + ')');
+      document.querySelectorAll('[data-roster-filter]').forEach(button => {
+        const selected = button.dataset.rosterFilter === rosterFilter;
+        button.classList.toggle('primary', selected);
+        button.setAttribute('aria-pressed', String(selected));
+      });
+
+      const query = rosterQuery.trim().toLowerCase();
+      const matched = query
+        ? rosterEntries.filter(entry =>
+          String(entry.sid).toLowerCase().includes(query) || String(entry.name).toLowerCase().includes(query))
+        : rosterEntries;
+      const present = matched.filter(entry => entry.present);
+      const excused = matched.filter(entry => entry.excused);
+      const absent = matched.filter(entry => !entry.present && !entry.excused);
+      const groups = [];
+      if (rosterFilter === 'all' || rosterFilter === 'present') groups.push(rosterGroup(['出席', 'Present'], present));
+      if (rosterFilter === 'all' || rosterFilter === 'excused') groups.push(rosterGroup(['請假', 'Excused'], excused));
+      if (rosterFilter === 'all' || rosterFilter === 'absent') groups.push(rosterGroup(['缺席', 'Absent'], absent));
+      const visibleCount = rosterFilter === 'present' ? present.length
+        : rosterFilter === 'excused' ? excused.length
+          : rosterFilter === 'absent' ? absent.length
+            : matched.length;
+      if (query && visibleCount === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'roster-empty';
+        setBi(empty, '找不到符合條件的學生。', 'No matching students.');
+        byId('roster-groups').replaceChildren(empty);
+        return;
+      }
+      byId('roster-groups').replaceChildren(...groups);
+    }
+
     async function loadRoster() {
       const id = active.id;
       const result = await rpc('sessionRoster', id);
       if (!rosterVisible || active?.id !== id) return;
-      const entries = result.list;
-      byId('roster').replaceChildren(
-        rosterGroup(['已到', 'Present'], entries.filter(entry => entry.present)),
-        rosterGroup(['未到', 'Absent'], entries.filter(entry => !entry.present))
-      );
+      rosterEntries = result.list;
+      renderRoster();
     }
 
     function rosterGroup([zh, en], entries) {
@@ -595,21 +671,41 @@
       entries.forEach(entry => {
         const item = element('li', '');
         item.className = 'roster-entry';
-        const details = [entry.sid, entry.name, entry.present && entry.status ? statusText(entry.status) : '', entry.present ? entry.time : ''];
+        const showStatus = (entry.present || entry.excused) && entry.status;
+        const details = [entry.sid, entry.name, showStatus ? statusText(entry.status) : '', (entry.present || entry.excused) ? entry.time : ''];
         item.append(element('span', details.filter(Boolean).join('　')));
-        const button = document.createElement('button');
-        if (entry.present) setBi(button, '改為未到', 'Mark absent'); else setBi(button, '改為出席', 'Mark present');
-        button.type = 'button';
-        button.addEventListener('click', () => action(async () => {
-          showSession(await rpc('teacherMark', active.id, entry.sid, !entry.present));
-          if (rosterVisible) await loadRoster();
-        }));
-        item.append(button);
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+        const addMarkButton = (labelZh, labelEn, value) => {
+          const button = document.createElement('button');
+          setBi(button, labelZh, labelEn);
+          button.type = 'button';
+          button.addEventListener('click', () => action(async () => {
+            showSession(await rpc('teacherMark', active.id, entry.sid, value));
+            if (rosterVisible) await loadRoster();
+          }));
+          actions.append(button);
+        };
+        if (!entry.present) addMarkButton('改為出席', 'Mark present', true);
+        if (!entry.excused) addMarkButton('設為請假', 'Mark excused', 'excused');
+        if (entry.present || entry.excused) addMarkButton('改為未到', 'Mark absent', false);
+        item.append(actions);
         list.append(item);
       });
       group.append(list);
       return group;
     }
+
+    byId('roster-search').addEventListener('input', event => {
+      rosterQuery = event.target.value;
+      if (rosterVisible) renderRoster();
+    });
+    document.querySelectorAll('[data-roster-filter]').forEach(button => {
+      button.addEventListener('click', () => {
+        rosterFilter = button.dataset.rosterFilter;
+        if (rosterVisible) renderRoster();
+      });
+    });
 
     byId('reload').addEventListener('click', () => action(() => loadHome()));
     byId('clear-tests').addEventListener('click', () => action(async () => {

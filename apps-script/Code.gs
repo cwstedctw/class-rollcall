@@ -283,6 +283,7 @@ function liveSync_(session) {
   const checkins = readCheckins_(session, sessionLogBook_(session));
   const present = presentSet_(checkins);
   const cancelled = cancelledSids_(checkins);
+  const excused = excusedSids_(checkins);
   let roster = rosterFor_(session);
   try {
     const grade = readGrade_(session.bookId, session.date);
@@ -291,9 +292,9 @@ function liveSync_(session) {
     }
     roster = rosterFromRows_(grade.rows).list;
     cacheRoster_(session, roster);
-    const plan = liveChanges_(grade.rows, grade.col, roster, present, cancelled, false);
+    const plan = liveChanges_(grade.rows, grade.col, roster, present, cancelled, false, excused);
     writeGradeColumn_(session, grade, plan.changes, 'live');
-    session.liveSig = liveSignature_(roster, present, cancelled);
+    session.liveSig = liveSignature_(roster, present, cancelled, excused);
     session.liveSynced = plan.ones;
     // 格子裡已經是別的內容而沒寫的格數：投影頁要講出來，不然老師不知道有人沒寫進去（立霧複驗 #5）。
     session.liveBlocked = plan.blocked.length;
@@ -396,27 +397,40 @@ function sessionRoster(sessionId) {
   const session = requiredSession_(sessionId);
   const { roster, checkins } = sessionRecords_(session);
   const cancellations = new Map();
+  const excusedEntries = new Map();
   checkins.forEach(entry => {
     if (entry.status === '老師取消') cancellations.set(entry.sid, entry);
+    else if (entry.status === '老師請假') excusedEntries.set(entry.sid, entry);
   });
   const present = presentSet_(checkins);
+  const excused = excusedSids_(checkins);
   const list = roster.map(person => {
     const isPresent = hasAttendance_(present, person.sid);
-    const entry = isPresent ? present[person.sid] : cancellations.get(person.sid);
+    const isExcused = !isPresent && excused.has(person.sid);
+    const entry = isPresent ? present[person.sid] : isExcused ? excusedEntries.get(person.sid) : cancellations.get(person.sid);
     return {
       sid: person.sid,
       name: person.name,
       present: isPresent,
+      excused: isExcused,
       status: entry ? entry.status : '',
       time: entry ? taipeiTime_(entry.timeMs) : '',
     };
   });
-  return { list, total: list.length, present: list.filter(person => person.present).length };
+  return {
+    list,
+    total: list.length,
+    present: list.filter(person => person.present).length,
+    excused: list.filter(person => person.excused).length,
+  };
 }
 
 function teacherMark(sessionId, sid, present) {
   requireTeacher_();
-  if (typeof present !== 'boolean') throw new Error(bi_('請選擇出席或未到。', 'Choose present or absent.'));
+  const isExcused = present === 'excused';
+  if (typeof present !== 'boolean' && !isExcused) {
+    throw new Error(bi_('請選擇出席或未到。', 'Choose present or absent.'));
+  }
   return locked_(() => {
     const session = requiredSession_(sessionId);
     if (sessionPhase_(session, Date.now()) === 'expired') collectSessionLocked_(session);
@@ -429,7 +443,7 @@ function teacherMark(sessionId, sid, present) {
     if (!student) throw new Error(bi_('找不到這位學生。', 'Student not found.'));
 
     const written = session.written;
-    const action = present ? '老師補登' : '老師取消';
+    const action = isExcused ? '老師請假' : present ? '老師補登' : '老師取消';
     const log = sessionLogBook_(session);
     const checkinSheet = log.getSheetByName('簽到');
     const markedAt = Date.now();
@@ -437,8 +451,8 @@ function teacherMark(sessionId, sid, present) {
     SpreadsheetApp.flush();
     if (session.status === 'open') {
       const key = checkinCacheKey_(session.id, student.sid);
-      if (present) rememberFirstCheckin_(key, markedAt, true);
-      else cachePut_(key, 'cancelled');
+      if (present === true) rememberFirstCheckin_(key, markedAt, true);
+      else cachePut_(key, isExcused ? 'excused' : 'cancelled');
       // 場次還開著：只記這一筆就回去，按鈕不必等成績簿（真環境實測當場寫要 5 秒）。
       // 回傳的畫面資料會帶 syncPending，老師頁隨即在背景把這一格寫進成績簿；場次摘要留到結束時一起更新。
       return sessionView_(session);
@@ -455,14 +469,16 @@ function teacherMark(sessionId, sid, present) {
             'The gradebook roster or date column has changed. The check-in record was kept.'));
         }
         session.written = written;
-        if (cellState_(grade.rows[current.row][grade.col]) === 'other') {
+        const currentCell = grade.rows[current.row][grade.col];
+        if (isExcused && currentCell === '請假') return '';
+        if (cellState_(currentCell) === 'other') {
           // 那一格是老師寫的字或公式：簽到紀錄已經記了，成績簿這一格留給老師自己改。
           session.mismatches = [current.row + 2];
           return bi_('這位學生那一格已經是別的內容，沒有覆蓋；紀錄已記下，請直接在試算表核對。',
             'That cell already holds other content and was left as is. The record was saved; please check the spreadsheet.');
         }
         session.written = 'error';
-        writeGradeColumn_(session, grade, [{ row: current.row, value: present ? 1 : 0 }], 'mark');
+        writeGradeColumn_(session, grade, [{ row: current.row, value: isExcused ? '請假' : present ? 1 : 0 }], 'mark');
         session.written = written;
       });
     } else if (written === 'occupied') {
@@ -871,7 +887,7 @@ function sessionView_(s, count) {
       const present = presentSet_(checkins);
       presentCount = summary_(roster, present).present;
       syncPending = Boolean(s.live) && !s.liveStopped && open &&
-        liveSignature_(roster, present, cancelledSids_(checkins)) !== s.liveSig;
+        liveSignature_(roster, present, cancelledSids_(checkins), excusedSids_(checkins)) !== s.liveSig;
     }
   }
   return {
@@ -917,6 +933,7 @@ function studentResult_(kind, details) {
     wrong: 'QR 過期了，請重新掃投影幕上的 QR，或輸入目前顯示的 6 碼。',
     duplicate: '你已經簽到了。',
     cancelled: '老師已將你這堂改為未到，請當面找老師。',
+    excused: '老師已為你登記請假，若已到課請當面找老師。',
     notInRoster: '你不在這門課的名冊上，已記下來，請下課找老師。',
     success: '簽到成功',
     busy: '系統忙線，請再掃一次。',
@@ -970,6 +987,7 @@ function recordStudentCheckin_(session, email, sid, source) {
   const remembered = cached[key];
   const details = { bookName: session.bookName, date: session.date };
   if (remembered === 'cancelled') return studentResult_('cancelled');
+  if (remembered === 'excused') return studentResult_('excused');
   if (typeof remembered === 'number') {
     return studentResult_('duplicate', Object.assign(details, { time: taipeiTime_(remembered) }));
   }
@@ -1011,7 +1029,7 @@ function checkinCacheKey_(id, sid) {
 
 function rememberFirstCheckin_(key, timeMs, teacherRestored = false) {
   const first = cacheGet_(key);
-  if (first === 'cancelled' && !teacherRestored) return false;
+  if ((first === 'cancelled' || first === 'excused') && !teacherRestored) return false;
   if (typeof first !== 'number' || timeMs < first) cachePut_(key, timeMs);
   return true;
 }
@@ -1054,6 +1072,7 @@ function collectSessionLocked_(session) {
     const checkins = readCheckins_(session, log);
     const present = presentSet_(checkins);
     const cancelled = cancelledSids_(checkins);
+    const excused = excusedSids_(checkins);
     const grade = readGrade_(session.bookId, session.date);
     const roster = rosterFromRows_(grade.rows).list;
     cacheRoster_(session, roster);
@@ -1065,9 +1084,9 @@ function collectSessionLocked_(session) {
       session.written = 'missing';
       return '';
     }
-    const plan = liveChanges_(grade.rows, grade.col, roster, present, cancelled, false);
+    const plan = liveChanges_(grade.rows, grade.col, roster, present, cancelled, false, excused);
     writeGradeColumn_(session, grade, plan.changes, 'live');
-    session.liveSig = liveSignature_(roster, present, cancelled);
+    session.liveSig = liveSignature_(roster, present, cancelled, excused);
     session.liveSynced = plan.ones;
     session.liveBlocked = plan.blocked.length;
     session.written = 'live';

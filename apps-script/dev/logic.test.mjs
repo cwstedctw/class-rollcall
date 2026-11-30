@@ -64,6 +64,10 @@ function loadLogic() {
       findDateColumn_: typeof findDateColumn_ !== 'undefined' ? findDateColumn_ : undefined,
       rosterFromRows_: typeof rosterFromRows_ !== 'undefined' ? rosterFromRows_ : undefined,
       presentSet_: typeof presentSet_ !== 'undefined' ? presentSet_ : undefined,
+      cancelledSids_: typeof cancelledSids_ !== 'undefined' ? cancelledSids_ : undefined,
+      excusedSids_: typeof excusedSids_ !== 'undefined' ? excusedSids_ : undefined,
+      liveChanges_: typeof liveChanges_ !== 'undefined' ? liveChanges_ : undefined,
+      liveSignature_: typeof liveSignature_ !== 'undefined' ? liveSignature_ : undefined,
       planColumnWrite_: typeof planColumnWrite_ !== 'undefined' ? planColumnWrite_ : undefined,
       verifyColumn_: typeof verifyColumn_ !== 'undefined' ? verifyColumn_ : undefined,
       summary_: typeof summary_ !== 'undefined' ? summary_ : undefined,
@@ -597,4 +601,47 @@ test('safeCell_：=、+、-、@ 開頭轉全形，一般文字與非字串原樣
   assert.equal(logic.safeCell_(1), 1);
   assert.equal(logic.safeCell_(-5), -5);
   assert.equal(logic.safeCell_(null), null);
+});
+
+// ============================================================================
+// 16. excusedSids_ / liveChanges_ / liveSignature_（請假純邏輯）
+// ============================================================================
+test('excusedSids_ 與 presentSet_：老師請假後學生自掃不算出席，老師補登或取消才解除請假', () => {
+  const checkins = [
+    { sid: 'S0000001', status: '準時', timeMs: 1000, source: 'QR' },
+    { sid: 'S0000001', status: '老師請假', timeMs: 2000, source: '老師' },
+    { sid: 'S0000001', status: '準時', timeMs: 3000, source: 'QR' },
+    { sid: 'S0000002', status: '老師請假', timeMs: 1000, source: '老師' },
+    { sid: 'S0000002', status: '老師補登', timeMs: 2000, source: '老師' },
+    { sid: 'S0000003', status: '老師請假', timeMs: 1000, source: '老師' },
+    { sid: 'S0000003', status: '老師取消', timeMs: 2000, source: '老師' },
+  ];
+  const present = plain(logic.presentSet_(checkins));
+  const cancelled = [...logic.cancelledSids_(checkins)];
+  const excused = [...logic.excusedSids_(checkins)];
+
+  assert.deepStrictEqual(Object.keys(present), ['S0000002']);
+  assert.deepStrictEqual(excused, ['S0000001']);
+  assert.deepStrictEqual(cancelled, ['S0000003']);
+});
+
+test('liveChanges_ 與 liveSignature_：請假寫入「請假」、已是「請假」不重寫不阻擋、其他公式文字不覆蓋', () => {
+  const roster = [
+    { sid: 'S0000001', name: '甲', row: 0 },
+    { sid: 'S0000002', name: '乙', row: 1 },
+    { sid: 'S0000003', name: '丙', row: 2 },
+  ];
+  const rows = [
+    ['S0000001', '甲', ''],
+    ['S0000002', '乙', '請假'],
+    ['S0000003', '丙', '=NOTE()'],
+  ];
+  const excused = new Set(['S0000001', 'S0000002', 'S0000003']);
+  const plan = plain(logic.liveChanges_(rows, 2, roster, {}, new Set(), false, excused));
+  assert.deepStrictEqual(plan.changes, [{ row: 0, value: '請假' }]);
+  assert.deepStrictEqual(plan.blocked, [2]);
+
+  const sigBefore = logic.liveSignature_(roster, {}, new Set(), new Set());
+  const sigAfter = logic.liveSignature_(roster, {}, new Set(), new Set(['S0000001']));
+  assert.notEqual(sigBefore, sigAfter);
 });
