@@ -1380,3 +1380,29 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+test('Issue #24：簽到成功時告訴學生這門課累計出席幾次、其中遲到幾次', () => {
+  const { gas, bookId } = fresh();
+
+  // 第一天：準時簽到
+  const day1 = start(gas, bookId, { rotateSec: 0, lateAfterMin: 1 });
+  const first = scan(gas, 'S0000001', day1);
+  assert.equal(first.kind, 'success');
+  assert.equal(first.totalCount, 1);
+  assert.equal(first.lateCount, 0);
+  collect(gas, day1);
+
+  // 隔天：遲到簽到，累計變 2 次、遲到 1 次
+  gas.setNow(NOW + DAY);
+  const day2 = start(gas, bookId, { rotateSec: 0, lateAfterMin: 1 });
+  gas.advance(60_001);
+  const second = scan(gas, 'S0000001', day2);
+  assert.equal(second.status, '遲到');
+  assert.equal(second.totalCount, 2);
+  assert.equal(second.lateCount, 1);
+
+  // 別的同學只算自己的
+  const other = scan(gas, 'S0000002', day2);
+  assert.equal(other.totalCount, 1);
+  assert.equal(other.lateCount, 1);
+});
