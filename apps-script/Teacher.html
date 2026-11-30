@@ -96,6 +96,25 @@
     #countdown { font-size: clamp(2rem, 5vw, 4rem); font-weight: 650; margin: .5rem 0 0; }
     #started { font-size: clamp(1.1rem, 2.5vw, 1.75rem); font-weight: 650; margin: .5rem 0; }
     #attendance { font-size: clamp(1.1rem, 2.5vw, 1.75rem); font-weight: 700; font-variant-numeric: tabular-nums; }
+        #attendance-progress {
+      width: min(100%, 24rem);
+      height: .9rem;
+      margin: .55rem auto .2rem;
+      overflow: hidden;
+      border-radius: 999px;
+      background: var(--line);
+    }
+    #attendance-progress-fill {
+      width: 0%;
+      height: 100%;
+      background: var(--accent);
+      transition: width .25s ease;
+    }
+    #attendance-percent {
+      text-align: center;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
     #live-status { font-size: clamp(.95rem, 1.9vw, 1.35rem); margin-top: .35rem; }
     #live-status.problem { margin-top: .5rem; }
     #date { color: var(--muted); }
@@ -218,6 +237,17 @@
           <p id="countdown" role="timer" aria-label="剩餘時間 Time left" hidden></p>
           <p id="started"></p>
           <p id="attendance"></p>
+                    <div
+            id="attendance-progress"
+            role="progressbar"
+            aria-label="全班簽到進度"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          >
+            <div id="attendance-progress-fill"></div>
+          </div>
+          <p id="attendance-percent">0%</p>
           <p id="live-status" hidden></p>
           <p id="qr-error" class="problem" hidden>QR 無法顯示，請用畫面上的 6 碼手動簽到。
             <span class="en" lang="en">Can’t show the QR. Check in with the 6-character code on the screen.</span></p>
@@ -645,6 +675,19 @@
       const attendance = ['已簽到 ' + session.presentCount + '／名冊 ' + session.rosterCount,
         'Checked in ' + session.presentCount + ' / Roster ' + session.rosterCount];
       setBi(byId('attendance'), ...attendance);
+            const rosterCount = Number(session.rosterCount) || 0;
+      const presentCount = Number(session.presentCount) || 0;
+
+      const attendancePercent = rosterCount > 0
+        ? Math.min(100, Math.max(0, Math.round(presentCount / rosterCount * 100)))
+        : 0;
+
+      byId('attendance-progress').setAttribute(
+        'aria-valuenow',
+        String(attendancePercent)
+      );
+      byId('attendance-progress-fill').style.width = attendancePercent + '%';
+      byId('attendance-percent').textContent = attendancePercent + '%';
       showLiveStatus(session);
       if (isOpen) {
         byId('code').textContent = session.code;
