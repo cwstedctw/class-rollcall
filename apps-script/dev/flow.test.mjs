@@ -1553,3 +1553,11 @@ test('老師頁：有設開放分鐘數時投影頁顯示開始與結束時間�
   assert.match(teacher, /id="closed-time"/);
   assert.match(teacher, /Closed at/);
 });
+
+test('投影防休眠（#51）：老師頁在投影 QR 時呼叫 Screen Wake Lock API 並在關閉或隱藏時釋放', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /navigator\.wakeLock\.request\('screen'\)/);
+  assert.match(teacher, /syncWakeLock\(\)/);
+  assert.match(teacher, /visibilitychange/);
+});
