@@ -241,6 +241,14 @@
       showResult(result, Boolean(code) && canRetry(result));
     }
 
+    byId('code').addEventListener('input', event => {
+      if (event.isComposing || byId('submit').disabled) return;
+      const cleaned = byId('code').value.replace(/\s/g, '').toUpperCase();
+      if (cleaned.length === 6) {
+        byId('manual').requestSubmit();
+      }
+    });
+
     byId('manual').addEventListener('submit', async event => {
       event.preventDefault();
       if (byId('submit').disabled) return;
