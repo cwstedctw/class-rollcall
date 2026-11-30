@@ -1380,3 +1380,12 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+test('新增點名時位置偵測：學生簽到頁要求瀏覽器取得當次位置', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId);
+  const student = gas.as(mail('S0000001')).page({ s: session.id, k: session.code });
+
+  assert.match(student, /navigator\.geolocation\.getCurrentPosition/,
+    '學生送出簽到時，頁面應取得一次定位以檢查是否在教室範圍內');
+});

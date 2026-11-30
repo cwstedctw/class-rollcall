@@ -2,6 +2,8 @@
 const DEFAULT_OPTIONS_ = { durationMin: 10, rotateSec: 20, lateAfterMin: 0 };
 // 收場次時離結束不到這麼久，先等晚到的簽到落地再讀紀錄（規格 5.7 第 5 點）。
 const SETTLE_MS_ = 2500;
+const CLASSROOM_LOCATION_KEY_ = 'classroom_geofence';
+const DEFAULT_CLASSROOM_RADIUS_M_ = 100;
 // 指令碼屬性的快照：一次執行（一個網頁請求或一次老師操作）只讀一次，之後都從這裡拿。
 // 讀寫屬性每次約 0.05–0.15 秒（2026-11-24 實測），老師頁開機原本要讀三十幾次。
 // 等過鎖、睡過、或隔了一段時間要再確認場次狀態之前，先呼叫 staleProps_() 讓它重讀。
@@ -27,6 +29,8 @@ function doGet(e) {
   let result = studentResult_(sidFromEmail_(email) ? 'manual' : 'unauthorized');
   if (viaQr) {
     result = studentRequest_(() => checkInForSession_(email, params.s, params.k));
+  } else if (sidFromEmail_(email) && classroomGeofence_()) {
+    result.requiresLocation = true;
   }
   // 非東華帳號：附上「用東華帳號簽到」按鈕要去的網址（帶東華網域，Google 會挑或要求登入東華帳號）。
   if (result.kind === 'unauthorized') {
@@ -41,7 +45,7 @@ function doGet(e) {
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
-function checkInByCode(code) {
+function checkInByCode(code, location) {
   let email = '';
   let matchedId = '';
   const result = studentRequest_(() => {
@@ -55,6 +59,8 @@ function checkInByCode(code) {
     if (matches.length > 1) return studentResult_('ambiguous');
     if (matches.length === 1) {
       matchedId = matches[0].id;
+      const locationResult = classroomLocationResult_(location);
+      if (locationResult) return locationResult;
       return recordStudentCheckin_(matches[0], email, sid, '手動碼');
     }
     if (!open.length) return studentResult_('closed');
@@ -67,6 +73,66 @@ function checkInByCode(code) {
   });
   logStudent_('code', result.kind, email, '', matchedId);
   return result;
+}
+
+function checkInForSessionByLocation(id, code, location) {
+  let email = '';
+  const result = studentRequest_(() => {
+    email = activeEmail_();
+    return checkInForSession_(email, id, code, location);
+  });
+  logStudent_('qr', result.kind, email, '', id);
+  return result;
+}
+
+function setClassroomLocation(latitude, longitude, radiusMeters) {
+  requireTeacher_();
+  const lat = Number(latitude);
+  const lon = Number(longitude);
+  const radius = Number(radiusMeters);
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 ||
+      !Number.isFinite(lon) || lon < -180 || lon > 180) {
+    throw new Error(bi_('無法設定教室位置，請重新取得定位。', 'Could not set the classroom location. Try getting the location again.'));
+  }
+  if (!Number.isInteger(radius) || radius < 10 || radius > 1000) {
+    throw new Error(bi_('範圍請設定為 10 到 1000 公尺。', 'Set the radius to 10–1000 metres.'));
+  }
+  setProps_({ [CLASSROOM_LOCATION_KEY_]: JSON.stringify({ lat, lon, radiusMeters: radius }) });
+  return { enabled: true, radiusMeters: radius };
+}
+
+function clearClassroomLocation() {
+  requireTeacher_();
+  deleteProp_(CLASSROOM_LOCATION_KEY_);
+  return { enabled: false, radiusMeters: DEFAULT_CLASSROOM_RADIUS_M_ };
+}
+
+function classroomGeofence_() {
+  const raw = prop_(CLASSROOM_LOCATION_KEY_);
+  if (!raw) return null;
+  try {
+    const fence = JSON.parse(raw);
+    if (Number.isFinite(fence.lat) && Number.isFinite(fence.lon) &&
+        Number.isInteger(fence.radiusMeters) && fence.radiusMeters >= 10 && fence.radiusMeters <= 1000) return fence;
+  } catch (err) { /* Ignore invalid saved settings. */ }
+  return null;
+}
+
+function classroomLocationResult_(location) {
+  const fence = classroomGeofence_();
+  if (!fence) return null;
+  if (!location || typeof location !== 'object') return studentResult_('locationUnavailable');
+  const lat = Number(location.latitude);
+  const lon = Number(location.longitude);
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) {
+    return studentResult_('locationUnavailable');
+  }
+  const radians = degrees => degrees * Math.PI / 180;
+  const dLat = radians(lat - fence.lat);
+  const dLon = radians(lon - fence.lon);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(radians(fence.lat)) * Math.cos(radians(lat)) * Math.sin(dLon / 2) ** 2;
+  const metres = 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return metres <= fence.radiusMeters ? null : studentResult_('outsideClassroom');
 }
 
 // 學生每一次請求記一行診斷（規格 5.6 第 9 點）：有人說登入了還是簽不到時，從執行項目頁看他拿到哪一種結果。
@@ -117,6 +183,9 @@ function teacherBoot() {
     // 老師頁用這個數字決定要不要出現「清掉測試場次」按鈕。
     testSessionCount: closed.filter(s => demoIds.has(s.bookId)).length,
     defaults: readOptions_(),
+    classroomLocation: classroomGeofence_()
+      ? { enabled: true, radiusMeters: classroomGeofence_().radiusMeters }
+      : { enabled: false, radiusMeters: DEFAULT_CLASSROOM_RADIUS_M_ },
     needsGradeFolder: !prop_('GRADE_FOLDER_ID'),
   });
 }
@@ -916,6 +985,9 @@ function studentResult_(kind, details) {
     stale: '這個連結是舊的，請輸入投影幕上的 6 碼。',
     wrong: 'QR 過期了，請重新掃投影幕上的 QR，或輸入目前顯示的 6 碼。',
     duplicate: '你已經簽到了。',
+    locationRequired: '點名需要確認你目前的位置。',
+    locationUnavailable: '無法取得定位，請允許瀏覽器定位並再試一次；仍無法定位請找老師。',
+    outsideClassroom: '目前定位不在教室範圍內，這次點名沒有成功；若定位有誤，請找老師協助。',
     cancelled: '老師已將你這堂改為未到，請當面找老師。',
     notInRoster: '你不在這門課的名冊上，已記下來，請下課找老師。',
     success: '簽到成功',
@@ -947,7 +1019,7 @@ function closedResult_(session) {
   } : {});
 }
 
-function checkInForSession_(email, id, code) {
+function checkInForSession_(email, id, code, location) {
   const sid = sidFromEmail_(email);
   if (!sid) return studentResult_('unauthorized');
 
@@ -956,6 +1028,11 @@ function checkInForSession_(email, id, code) {
   if (!session || sessionPhase_(session, now) !== 'open') return closedResult_(session);
   if (!checkCode_(code, session, now, hmac_).ok) {
     return studentResult_(recordWrongCode_(id, sid) ? 'rateLimited' : 'wrong');
+  }
+  if (classroomGeofence_()) {
+    if (!location) return studentResult_('locationRequired', { sessionId: id, code });
+    const locationResult = classroomLocationResult_(location);
+    if (locationResult) return locationResult;
   }
   return recordStudentCheckin_(session, email, sid, 'QR');
 }

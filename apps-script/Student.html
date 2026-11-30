@@ -118,6 +118,8 @@
       </div>
     </div>
     <form id="manual" hidden>
+      <p id="location-note" class="small" hidden>這場點名已啟用位置檢查。你按下簽到後，定位座標會傳送到點名系統即時比對；只用於這次點名，不會保存精確座標。
+        <span class="en" lang="en">Location check is on for this roll call. After you check in, your coordinates are sent to the roll-call system for an immediate check; they are used only for this roll call and are not saved.</span></p>
       <label for="code">輸入投影幕上的 6 碼 <span class="en" lang="en">Enter the 6-character code on the screen</span></label>
       <input id="code" name="code" type="text" size="6" inputmode="text"
         autocomplete="off" autocapitalize="characters" spellcheck="false" required>
@@ -147,12 +149,16 @@
       '如果手機同時登入個人 Gmail，請改用只登入東華帳號的瀏覽器或無痕視窗，再掃一次。',
       'If your phone is also signed in to a personal Gmail, open a browser or private window signed in only to your NDHU account, then scan again.'
     ];
+    let requiresLocation = false;
     const statusLabels = {'準時': 'On time', '遲到': 'Late', '老師補登': 'Marked by teacher', '老師取消': 'Cancelled by teacher'};
     const results = {
       unauthorized: {title: ['請改用東華 Google 帳號', 'Please use your NDHU Google account'], message: ['這支手機現在用的 Google 帳號不是東華的，系統認不出你是誰，所以還沒簽到。', 'This phone is using a Google account that isn’t from NDHU, so we can’t tell who you are. You are not checked in yet.'], tone: 'alert'},
       closed: {title: ['這場點名已經結束', 'This roll call has closed'], message: ['現在已經不能簽到。需要補登請當面找老師。', 'Check-in is no longer open. If you need to be marked present, talk to your teacher in person.']},
       stale: {title: ['這個連結是舊的', 'This link is out of date'], message: ['請輸入投影幕上的 6 碼。', 'Enter the 6-character code on the screen.'], allowManual: true},
       wrong: {title: ['QR 過期或簽到碼有誤', 'QR expired or wrong code'], message: ['請重新掃投影幕上的 QR，或在下方輸入 6 碼。', 'Scan the QR on the screen again, or enter the 6-character code below.'], allowManual: true},
+      locationPending: {title: ['正在確認教室位置…', 'Checking classroom location…'], message: ['請在瀏覽器提示時允許這次定位。座標會傳送到點名系統即時比對，只用於這次點名，不會保存精確座標。', 'Allow this location request when your browser asks. Coordinates are sent to the roll-call system for an immediate check, used only for this roll call, and not saved.']},
+      locationUnavailable: {title: ['無法取得定位', 'Couldn’t get your location'], message: ['請允許瀏覽器定位後再試一次；仍無法定位，請找老師協助。', 'Allow location in your browser and try again. If it still doesn’t work, ask your teacher for help.'], allowManual: true},
+      outsideClassroom: {title: ['定位不在教室範圍內', 'Location is outside the classroom area'], message: ['這次點名沒有成功。若室內定位不準，請找老師協助。', 'You have not been checked in. If indoor location is inaccurate, ask your teacher for help.'], allowManual: true},
       duplicate: {title: ['你已經簽到了', 'Already checked in'], tone: 'good'},
       cancelled: {title: ['老師已將你這堂改為未到，請當面找老師。', 'Your teacher marked you absent for this class. Please talk to your teacher in person.'], tone: 'alert'},
       notInRoster: {title: ['你不在這門課的名冊上', 'You’re not on this course’s roster'], message: ['已記下來，請下課找老師。', 'We’ve noted it. Please see your teacher after class.']},
@@ -220,22 +226,34 @@
       byId('code').readOnly = busy;
     }
 
-    function requestCheckIn(code) {
+    function requestCheckIn(code, location, sessionId) {
       return new Promise((resolve, reject) => {
-        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).checkInByCode(code);
+        const runner = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+        if (sessionId) runner.checkInForSessionByLocation(sessionId, code, location);
+        else runner.checkInByCode(code, location);
       }).catch(() => ({kind: 'error'}));
+    }
+
+    function currentLocation() {
+      return new Promise((resolve, reject) => {
+        if (!navigator.geolocation) return reject(new Error('定位功能無法使用'));
+        navigator.geolocation.getCurrentPosition(position => resolve({
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude
+        }), reject, {enableHighAccuracy: true, timeout: 12000, maximumAge: 0});
+      });
     }
 
     function canRetry(result) {
       return result.kind === 'busy' || result.kind === 'error';
     }
 
-    async function retryCheckIn(code, result) {
+    async function retryCheckIn(code, result, location, sessionId) {
       if (code && canRetry(result)) {
         showResult({kind: 'queued'});
         for (let retries = 0; retries < 3 && canRetry(result); retries++) {
           await new Promise(resolve => setTimeout(resolve, 1000 + Math.random() * 1000));
-          result = await requestCheckIn(code);
+          result = await requestCheckIn(code, location, sessionId);
         }
       }
       showResult(result, Boolean(code) && canRetry(result));
@@ -247,7 +265,14 @@
       const code = byId('code').value.replace(/\s/g, '').toUpperCase();
       setPending(true);
       try {
-        await retryCheckIn(code, await requestCheckIn(code));
+        let location;
+        if (requiresLocation) {
+          showResult({kind: 'locationPending'});
+          location = await currentLocation();
+        }
+        await retryCheckIn(code, await requestCheckIn(code, location), location);
+      } catch (error) {
+        showResult({kind: 'locationUnavailable'});
       } finally {
         setPending(false);
       }
@@ -257,7 +282,14 @@
     const initial = byId('initial-result');
     try {
       const result = JSON.parse(initial.value);
-      if (canRetry(result)) {
+      requiresLocation = Boolean(result.requiresLocation || result.kind === 'locationRequired');
+      byId('location-note').hidden = !requiresLocation;
+      if (result.kind === 'locationRequired') {
+        showResult({kind: 'locationPending'});
+        currentLocation().then(location => requestCheckIn(result.code, location, result.sessionId)
+          .then(answer => retryCheckIn(result.code, answer, location, result.sessionId)))
+          .catch(() => showResult({kind: 'locationUnavailable'}));
+      } else if (canRetry(result)) {
         showResult({kind: 'queued'});
         google.script.url.getLocation(location => retryCheckIn(location?.parameter?.k, result));
       } else {
