@@ -2207,3 +2207,105 @@ test('QA（PR #23＋#57）：老師頁名單——每列四顆按鈕中英並列
   buttons[0].listeners.click();
   assert.equal(calls.length, 1, '按別的狀態才送');
 });
+
+// ───────── QA：沒有 PR 的 Issue（2026-11-30） ─────────
+
+test('QA（Closes #11 第 1 點）：投影區有全螢幕按鈕，用 Fullscreen API；瀏覽器不支援就不出現', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /<button type="button" id="fullscreen" hidden>全螢幕 <span class="en" lang="en">Full screen<\/span><\/button>/,
+    '按鈕在投影區裡、預設藏著、中英並列');
+  const projection = teacher.match(/<div id="projection">[\s\S]*?\n      <\/div>\n      <div id="closed"/)[0];
+  assert.ok(projection.includes('id="fullscreen"'), '按鈕放在投影區裡，全螢幕時也按得到');
+  assert.match(teacher, /const canFullscreen = Boolean\(document\.fullscreenEnabled && byId\('projection'\)\.requestFullscreen\);/);
+  assert.match(teacher, /button\.hidden = !canFullscreen;/);
+  assert.match(teacher, /byId\('projection'\)\.requestFullscreen\(\)/);
+  assert.match(teacher, /document\.exitFullscreen\(\)/);
+  assert.match(teacher, /setBi\(button, '結束全螢幕', 'Exit full screen'\)/);
+  assert.match(teacher, /#projection:fullscreen \{ background: var\(--bg\);/, '全螢幕的底色用 CSS 變數，深色模式跟著變');
+  assert.match(teacher, /function leaveHiddenFullscreen\(\)/, '投影區被藏起來時離開全螢幕');
+});
+
+test('QA（Closes #11 第 3 點）：按「結束點名」先跳出確認視窗（<dialog>，不用 confirm()），按「結束點名」才真的結束', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.ok(!/\bconfirm\(/.test(teacher.replace(/<script[^>]*src[\s\S]*?<\/script>/g, '')), '不用 confirm()');
+  const dialog = teacher.match(/<dialog id="end-confirm"[\s\S]*?<\/dialog>/);
+  assert.ok(dialog, '有結束點名的確認視窗');
+  for (const want of ['要結束點名嗎？', 'End this roll call?', '結束後學生就不能再簽到', 'Students can’t check in after it ends',
+    '<button value="cancel" autofocus>返回', '<button value="end" class="end">結束點名']) {
+    assert.ok(dialog[0].includes(want), `確認視窗少了 ${want}`);
+  }
+  const handler = teacher.match(/byId\('end'\)\.addEventListener\('click', \(\) => \{([\s\S]*?)\n    \}\);/)[1];
+  assert.ok(!handler.includes('closeSession'), '按結束點名本身不送 closeSession');
+  assert.match(handler, /endConfirmation\.showModal\(\)/);
+  assert.match(teacher, /if \(endConfirmation\.returnValue !== 'end' \|\| !active\) return;\s*action\(async \(\) => \{\s*showSession\(await rpc\('closeSession', active\.id\)\);/);
+});
+
+test('QA（Closes #11 第 4 點）：簽到成功時大標題旁有準時／遲到色塊（中英並列），其他結果不出現', async () => {
+  const { gas } = fresh();
+  const student = gas.as(mail('S0000001')).page({});
+  const script = student.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.match(student, /<div id="heading-row">\s*<h2 id="heading"><\/h2>\s*<span id="status-badge" hidden><\/span>/);
+  assert.match(student, /#status-badge\[data-tone="late"\] \{ background: var\(--note\); color: var\(--note-bg\); \}/);
+  const run = (result) => {
+    const elements = {};
+    const texts = [];
+    const el = (id) => (elements[id] ??= {
+      id, value: '', hidden: true, dataset: {}, listeners: {},
+      addEventListener(name, fn) { this.listeners[name] = fn; }, remove() {}, select() {},
+      replaceChildren(...items) { this.children = items; },
+    });
+    const sandbox = {
+      document: {
+        getElementById: el,
+        createElement: (tag) => ({ tag, append() {}, set textContent(v) { texts.push(v); } }),
+        createDocumentFragment: () => ({ parts: [], append(...items) { this.parts.push(...items); } }),
+      },
+      navigator: { userAgent: 'Mozilla/5.0' }, setTimeout, clearTimeout,
+      google: { script: { run: {}, url: { getLocation() {} } } },
+    };
+    vm.createContext(sandbox);
+    el('initial-result').value = JSON.stringify(result);
+    vm.runInContext(script, sandbox);
+    return { badge: el('status-badge'), texts };
+  };
+  const late = run({ kind: 'success', status: '遲到', time: '10:20:00', sid: 'S0000001', name: '假學生 1' });
+  assert.equal(late.badge.hidden, false);
+  assert.equal(late.badge.dataset.tone, 'late');
+  assert.ok(late.texts.includes('遲到') && late.texts.includes('Late'), '色塊寫「遲到 Late」');
+  const onTime = run({ kind: 'success', status: '準時' });
+  assert.equal(onTime.badge.hidden, false);
+  assert.equal(onTime.badge.dataset.tone, 'good');
+  assert.ok(onTime.texts.includes('On time'));
+  for (const other of [{ kind: 'duplicate', time: '10:00:00' }, { kind: 'wrong' }, { kind: 'excused' }, { kind: 'success' }]) {
+    assert.equal(run(other).badge.hidden, true, `${other.kind} 不出現色塊`);
+  }
+});
+
+test('QA（Issue #56）：老師頁首頁有「打開點名紀錄」連結；網址只在老師的開機資料裡，學生端拿不到', () => {
+  const { gas, bookId } = fresh();
+  const logId = gas.props.get('LOG_SHEET_ID');
+  assert.ok(logId, '假環境已經有點名紀錄表');
+  const boot = gas.as(TEACHER).call('teacherBoot');
+  assert.equal(boot.logUrl, `https://docs.google.com/spreadsheets/d/${logId}/edit`);
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /<p id="log-row" hidden><a id="log-link" target="_blank" rel="noopener">打開點名紀錄（試算表） <span class="en" lang="en">Open the roll-call log \(spreadsheet\)<\/span><\/a><\/p>/);
+  assert.ok(!teacher.includes(logId), '老師頁原始碼本身不帶紀錄表 ID（開機後才由伺服器給）');
+
+  const session = start(gas, bookId);
+  const outputs = [
+    gas.as(mail('S0000001')).page({}),
+    gas.as(mail('S0000001')).page({ s: session.id, k: session.code }),
+    JSON.stringify(gas.as(mail('S0000002')).call('checkInByCode', session.code)),
+    JSON.stringify(gas.as(mail('S0000002')).call('checkInByCode', 'ZZZZZZ')),
+    gas.as('someone@gmail.com').page({ s: session.id, k: session.code }),
+  ];
+  for (const output of outputs) assert.ok(!output.includes(logId), '學生端的頁面與回應不含紀錄表 ID');
+  assert.throws(() => gas.as(mail('S0000001')).call('teacherBoot'), /只有老師/);
+
+  // 還沒建立紀錄表：不給網址，連結不出現。
+  const empty = fresh().gas;
+  empty.props.delete('LOG_SHEET_ID');
+  assert.equal(empty.as(TEACHER).call('teacherBoot').logUrl, '');
+});

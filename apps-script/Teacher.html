@@ -115,11 +115,16 @@
       font-weight: 700;
       font-variant-numeric: tabular-nums;
     }
+    /* 投影區全螢幕（Issue #11 第 1 點）：只放 QR、6 碼、倒數，背景用頁面的底色。 */
+    #projection:fullscreen { background: var(--bg); padding: 2rem; overflow: auto; }
+    #projection:fullscreen #qr-frame { width: min(100%, 85vh); }
+    #fullscreen { margin-top: .75rem; }
     #live-status { font-size: clamp(.95rem, 1.9vw, 1.35rem); margin-top: .35rem; }
     #live-status.problem { margin-top: .5rem; }
     #date { color: var(--muted); }
     #session-title { overflow-wrap: anywhere; }
     .session-link { text-align: left; }
+    a { color: var(--accent); }
     .roster-entry {
       display: flex;
       justify-content: space-between;
@@ -207,6 +212,8 @@
         <div><button type="submit" class="primary" id="start">開始點名 <span class="en" lang="en">Start roll call</span></button></div>
       </form>
 
+      <p id="log-row" hidden><a id="log-link" target="_blank" rel="noopener">打開點名紀錄（試算表） <span class="en" lang="en">Open the roll-call log (spreadsheet)</span></a></p>
+
       <details id="setup-panel" class="card" hidden>
         <summary>成績簿與點名紀錄設定 <span class="en" lang="en">Gradebook and roll-call log settings</span></summary>
         <div class="stack" style="margin-top: .75rem">
@@ -250,6 +257,7 @@
           <p id="live-status" hidden></p>
           <p id="qr-error" class="problem" hidden>QR 無法顯示，請用畫面上的 6 碼手動簽到。
             <span class="en" lang="en">Can’t show the QR. Check in with the 6-character code on the screen.</span></p>
+          <button type="button" id="fullscreen" hidden>全螢幕 <span class="en" lang="en">Full screen</span></button>
         </div>
       </div>
       <div id="closed" class="card stack" hidden>
@@ -284,6 +292,18 @@
         <div id="roster-groups" class="stack"></div>
       </section>
     </section>
+
+    <dialog id="end-confirm" class="card" aria-labelledby="end-confirm-title">
+      <form method="dialog" class="stack">
+        <h2 id="end-confirm-title">要結束點名嗎？ <span class="en" lang="en">End this roll call?</span></h2>
+        <p>結束後學生就不能再簽到。今天之內可以按「重新開放點名」再打開，已經簽到的人都還在。
+          <span class="en" lang="en">Students can’t check in after it ends. You can reopen it today with “Reopen roll call”; everyone already checked in stays checked in.</span></p>
+        <div class="actions">
+          <button value="cancel" autofocus>返回 <span class="en" lang="en">Back</span></button>
+          <button value="end" class="end">結束點名 <span class="en" lang="en">End roll call</span></button>
+        </div>
+      </form>
+    </dialog>
 
     <dialog id="roster-confirm" class="card" aria-labelledby="roster-confirm-title">
       <form method="dialog" class="stack">
@@ -473,12 +493,21 @@
       byId('clear-tests').hidden = !testCount;
       setBi(byId('clear-tests'), '清掉測試用成績簿的 ' + testCount + ' 場（點名紀錄表不會動）',
         'Clear ' + testCount + ' test-gradebook session' + (testCount === 1 ? '' : 's') + ' (roll-call log stays)');
+      // Issue #56：點名紀錄的試算表連結（還沒建立紀錄表就不出現）。
+      const logUrl = typeof data.logUrl === 'string' && data.logUrl.startsWith('https://docs.google.com/') ? data.logUrl : '';
+      byId('log-row').hidden = !logUrl;
+      if (logUrl) byId('log-link').href = logUrl;
       byId('setup-panel').hidden = false;
       if (data.needsGradeFolder || data.folderError || !data.courses.length) byId('setup-panel').open = true;
       notice('folder-hint', data.folderError || (data.needsGradeFolder
         ? ['貼上成績簿資料夾網址，或先建立測試用成績簿。', 'Paste the gradebook folder URL, or create a test gradebook first.'] : ''));
       notice('boot-status', !data.courses.length && !data.needsGradeFolder && !data.folderError
         ? ['資料夾裡沒有可選的成績簿。', 'No gradebooks to choose from in this folder.'] : '');
+    }
+
+    // 投影區被藏起來（點名結束、打開名單）時還在全螢幕，畫面會整片空白：先離開全螢幕。
+    function leaveHiddenFullscreen() {
+      if (byId('projection').hidden && document.fullscreenElement) document.exitFullscreen().catch(() => {});
     }
 
     let wakeLockSentinel = null;
@@ -591,6 +620,7 @@
       if (visible) setBi(button, '關閉名單', 'Hide roster'); else setBi(button, '看名單', 'View roster');
       button.setAttribute('aria-expanded', String(visible));
       byId('projection').hidden = active?.status !== 'open' || visible;
+      leaveHiddenFullscreen();
       void syncWakeLock();
       if (!visible) drawQR();
     }
@@ -666,6 +696,7 @@
       byId('session-title').textContent = session.bookName;
       byId('date').textContent = session.date;
       byId('projection').hidden = !isOpen || rosterVisible;
+      leaveHiddenFullscreen();
       void syncWakeLock();
       byId('closed').hidden = isOpen;
       byId('top-up').hidden = isOpen || session.written !== 'occupied' || !session.upgradeCount;
@@ -839,10 +870,35 @@
     byId('extend').addEventListener('click', () => action(async () => {
       showSession(await rpc('extendSession', active.id, 2));
     }));
-    // 結束不補 0，同一天按「重新開放點名」就能再打開，所以不另外問「確定嗎」（規格 5.7 第 4 點）。
-    byId('end').addEventListener('click', () => action(async () => {
-      showSession(await rpc('closeSession', active.id));
-    }));
+    // 結束不補 0，同一天按「重新開放點名」就能再打開；Issue #11 第 3 點：手滑按到會把排隊掃碼的人擋在外面，所以先確認一次。
+    const endConfirmation = byId('end-confirm');
+    byId('end').addEventListener('click', () => {
+      endConfirmation.returnValue = 'cancel';
+      endConfirmation.showModal();
+    });
+    endConfirmation.addEventListener('close', () => {
+      if (endConfirmation.returnValue !== 'end' || !active) return;
+      action(async () => {
+        showSession(await rpc('closeSession', active.id));
+      });
+    });
+    // 投影區全螢幕（Issue #11 第 1 點）：瀏覽器不支援（例如 iPhone 的 Safari）就不出現這顆按鈕。
+    const canFullscreen = Boolean(document.fullscreenEnabled && byId('projection').requestFullscreen);
+    function showFullscreenButton() {
+      const button = byId('fullscreen');
+      button.hidden = !canFullscreen;
+      if (document.fullscreenElement) setBi(button, '結束全螢幕', 'Exit full screen');
+      else setBi(button, '全螢幕', 'Full screen');
+    }
+    byId('fullscreen').addEventListener('click', () => {
+      const request = document.fullscreenElement ? document.exitFullscreen() : byId('projection').requestFullscreen();
+      Promise.resolve(request).catch(() => {});
+    });
+    document.addEventListener('fullscreenchange', () => {
+      showFullscreenButton();
+      drawQR();
+    });
+    showFullscreenButton();
     byId('reopen').addEventListener('click', () => action(async () => {
       showSession(await rpc('startSession', active.bookId, currentOptions()));
     }));

@@ -120,7 +120,15 @@ function teacherBoot() {
     testSessionCount: closed.filter(s => demoIds.has(s.bookId)).length,
     defaults: readOptions_(),
     needsGradeFolder: !prop_('GRADE_FOLDER_ID'),
+    // Issue #56：老師頁首頁「打開點名紀錄」的連結。只在老師的開機資料裡給（requireTeacher_ 之後），學生端拿不到。
+    // 用 ID 組網址，不另外開一次試算表。
+    logUrl: logSheetUrl_(),
   });
+}
+
+function logSheetUrl_() {
+  const id = prop_('LOG_SHEET_ID');
+  return id && /^[\w-]{1,150}$/.test(id) ? 'https://docs.google.com/spreadsheets/d/' + id + '/edit' : '';
 }
 
 // 測試用成績簿（createDemoBook 建的那個資料夾裡的試算表）的 ID。
