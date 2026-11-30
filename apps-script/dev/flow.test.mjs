@@ -913,7 +913,8 @@ test('第六輪 效能：每個動作碰 Google 服務的次數有上限（真�
   n = used();
   assert.ok(n.propsRead <= 2, `改一位學生讀屬性 ${n.propsRead} 次`);
   assert.ok(n.propsWrite <= 3, `改一位學生寫屬性 ${n.propsWrite} 次`);
-  assert.equal(n.cacheWrite, 0, `改一位學生不寫快取（原本每存一次場次就多寫一次）：${n.cacheWrite}`);
+  // QA 複驗 B：結束後老師改狀態也要更新那位學生的簽到快取（重新開放沿用同一場），所以固定多寫這一次；存場次本身仍不寫快取。
+  assert.equal(n.cacheWrite, 1, `改一位學生只寫那位學生的簽到快取一次：${n.cacheWrite}`);
   assert.ok(n.flush <= 4, `改一位學生強制送出 ${n.flush} 次`);
 });
 
@@ -2315,4 +2316,72 @@ test('QA（PR #23＋#57，預覽時看到）：點名結束卡片的寫入說明
   const teacher = gas.as(TEACHER).page({});
   assert.match(teacher, /出席與遲到是 1，老師標缺席是 0、請假寫「請假」，其他沒簽到的格子沒動。/);
   assert.match(teacher, /present and late are 1, marked absent is 0, excused is “請假”/);
+});
+
+// ───────── QA 第二輪（立霧唯讀複驗，2026-11-30 下午）：A～D 四件的回歸測試 ─────────
+
+const studentRows = (gas, session) => logRows(gas, '簽到').filter((row) => row[1] === session.id && row[7] !== '老師');
+
+test('QA 複驗 A：快取不見之後學生再掃，結果照老師最後的決定，「簽到」分頁不多一列學生簽到', () => {
+  const { gas, bookId, grade, col } = fresh();
+  const session = start(gas, bookId, timed(10));
+  scan(gas, 'S0000001', session);
+  scan(gas, 'S0000002', session);
+  mark(gas, session, 'S0000001', '缺席');
+  mark(gas, session, 'S0000002', '請假');
+  mark(gas, session, 'S0000003', '出席');
+  mark(gas, session, 'S0000004', '遲到');
+  sync(gas, session);
+  const before = studentRows(gas, session).length;
+  gas.cache.clear();
+  gas.advance(1000);
+  const view = tick(gas, session);
+  const kinds = ['S0000001', 'S0000002', 'S0000003', 'S0000004'].map((sid) => scan(gas, sid, view).kind);
+  assert.deepEqual(kinds, ['cancelled', 'excused', 'duplicate', 'duplicate'], '學生拿到的結果跟老師的決定一致');
+  assert.equal(studentRows(gas, session).length, before, '這四位都沒有多一列學生簽到');
+  // 再掃一次走快取（剛才那次已經把結果記回快取）
+  assert.equal(scan(gas, 'S0000002', view).kind, 'excused');
+  sync(gas, session);
+  assert.deepEqual(column(grade(), col).slice(0, 4), [0, '請假', 1, 1]);
+  // 沒被老師標過、也沒簽過的人：快取不見照樣第一次簽到成功
+  assert.equal(scan(gas, 'S0000005', view).kind, 'success');
+  assert.equal(studentRows(gas, session).length, before + 1);
+});
+
+test('QA 複驗 A：快取沒命中時只多讀那一次，一次簽到還是只讀「簽到」分頁一次', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId);
+  const sheet = gas.books.get(gas.props.get('LOG_SHEET_ID')).getSheetByName('簽到');
+  let reads = 0;
+  const getRange = sheet.getRange;
+  sheet.getRange = (...args) => {
+    const range = getRange(...args);
+    const getValues = range.getValues;
+    range.getValues = () => { reads++; return getValues(); };
+    return range;
+  };
+  assert.equal(scan(gas, 'S0000001', session).kind, 'success');
+  assert.equal(reads, 1, `第一次簽到讀了 ${reads} 次`);
+  reads = 0;
+  assert.equal(scan(gas, 'S0000001', session).kind, 'duplicate');
+  assert.equal(reads, 0, '快取命中時不讀');
+  sheet.getRange = getRange;
+});
+
+test('QA 複驗 B：結束後老師改狀態，重新開放後學生拿到的是新狀態（兩個方向）', () => {
+  const { gas, bookId } = fresh();
+  const first = start(gas, bookId, timed(10));
+  scan(gas, 'S0000002', first);
+  mark(gas, first, 'S0000001', '請假');
+  mark(gas, first, 'S0000002', '出席');
+  close(gas, first);
+  gas.advance(1000);
+  mark(gas, first, 'S0000001', '出席');
+  mark(gas, first, 'S0000002', '請假');
+  const again = start(gas, bookId, timed(10));
+  assert.equal(again.id, first.id, '重新開放沿用同一場');
+  assert.equal(scan(gas, 'S0000001', again).kind, 'duplicate', '請假→（結束後）出席：學生看到已經簽到');
+  assert.equal(scan(gas, 'S0000002', again).kind, 'excused', '出席→（結束後）請假：學生看到請假');
+  assert.equal(stateOf(gas, again, 'S0000001').state, '出席');
+  assert.equal(stateOf(gas, again, 'S0000002').state, '請假');
 });

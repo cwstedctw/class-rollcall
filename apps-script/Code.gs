@@ -463,10 +463,11 @@ function teacherMark(sessionId, sid, mark) {
     const markedAt = Date.now();
     appendCheckin_(checkinSheet, session, student.sid, student.name, action, '老師', markedAt);
     SpreadsheetApp.flush();
+    // 學生的簽到快取跟著老師這一次的決定走（立霧複驗 B）：場次結束後改的也要記，重新開放沿用同一個場次 ID。
+    const key = checkinCacheKey_(session.id, student.sid);
+    if (present === true) rememberFirstCheckin_(key, markedAt, true);
+    else cachePut_(key, isExcused ? 'excused' : 'cancelled');
     if (session.status === 'open') {
-      const key = checkinCacheKey_(session.id, student.sid);
-      if (present === true) rememberFirstCheckin_(key, markedAt, true);
-      else cachePut_(key, isExcused ? 'excused' : 'cancelled');
       // 場次還開著：只記這一筆就回去，按鈕不必等成績簿（真環境實測當場寫要 5 秒）。
       // 回傳的畫面資料會帶 syncPending，老師頁隨即在背景把這一格寫進成績簿；場次摘要留到結束時一起更新。
       return sessionView_(session);
@@ -1026,6 +1027,23 @@ function recordStudentCheckin_(session, email, sid, source) {
   if (!student && isTeacher_(email)) return studentResult_('teacherTest');
 
   const sheet = sessionLogBook_(session).getSheetByName('簽到');
+  // 快取沒命中（第一次掃，或快取被清掉、過期）：先讀一次整張「簽到」分頁（立霧複驗 A）。
+  // 這一場已經有這位學生的紀錄，就照紀錄回答（老師最後的決定優先），不再多記一列；
+  // 讀到的資料也拿去算全班已簽到人數與累計出席，所以一次簽到還是只讀一次。讀不到就照原本的做法記下去。
+  let rows = null;
+  if (student) {
+    try {
+      rows = sheet.getDataRange().getValues().slice(1);
+    } catch (err) {
+      rows = null;
+    }
+    const known = rows ? knownCheckinResult_(rows, session, sid) : null;
+    if (known) {
+      cachePut_(key, known.cache);
+      return studentResult_(known.kind, known.kind === 'duplicate'
+        ? Object.assign(details, { time: taipeiTime_(known.cache) }) : {});
+    }
+  }
   // Check the authoritative state after resolving the roster and opening the log.
   staleProps_();
   const fresh = readSession_(session.id);
@@ -1039,15 +1057,34 @@ function recordStudentCheckin_(session, email, sid, source) {
     return studentResult_('notInRoster');
   }
   if (!rememberFirstCheckin_(key, checkedAt)) return studentResult_('cancelled');
-  // Issue #32（PR #45）全班已簽到人數、Issue #24（PR #28）累計出席次數：兩個數字共用同一次讀取（整張「簽到」分頁）。
-  // 剛剛這一筆已經寫進去了。讀不到或算不出來就不顯示，簽到本身照樣成功。
+  // Issue #32（PR #45）全班已簽到人數、Issue #24（PR #28）累計出席次數：用上面那一次讀取，加上剛剛記的這一列來算。
+  // 讀不到或算不出來就不顯示，簽到本身照樣成功。
   let extras = {};
   try {
-    extras = checkinExtras_(sheet.getDataRange().getValues().slice(1), fresh, roster, sid);
+    if (rows) {
+      rows.push([new Date(checkedAt), fresh.id, safeCell_(fresh.bookName), fresh.date, safeCell_(sid),
+        safeCell_(student.name), status, source]);
+      extras = checkinExtras_(rows, fresh, roster, sid);
+    }
   } catch (err) { /* 這兩個數字只是附帶資訊 */ }
   return studentResult_('success', Object.assign(details, {
     time: taipeiTime_(checkedAt), sid, name: student.name, status,
   }, extras));
+}
+
+// 這一場這位學生已經有紀錄時該回什麼（快取沒命中時用，立霧複驗 A）。沒有紀錄回 null，照常記一列。
+// cache 是要記回快取的值：缺席 'cancelled'、請假 'excused'、已出席＝第一次出席的時間（毫秒）。
+function knownCheckinResult_(rows, session, sid) {
+  const mine = rows.filter(row => row[1] === session.id && normSid_(row[4]) === sid)
+    .map(row => ({ timeMs: new Date(row[0]).getTime(), sid: normSid_(row[4]), status: row[6] }))
+    .sort((a, b) => a.timeMs - b.timeMs);
+  if (!mine.length) return null;
+  const decision = teacherDecisions_(mine).get(sid);
+  if (decision && decision.status === '老師取消') return { kind: 'cancelled', cache: 'cancelled' };
+  if (decision && decision.status === '老師請假') return { kind: 'excused', cache: 'excused' };
+  if (!hasAttendance_(presentSet_(mine), sid)) return null;
+  const first = mine.find(entry => entry.status === '準時' || entry.status === '遲到' || TEACHER_PRESENT_.includes(entry.status));
+  return { kind: 'duplicate', cache: first.timeMs };
 }
 
 function checkinCacheKey_(id, sid) {
