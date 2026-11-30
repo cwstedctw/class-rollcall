@@ -1561,3 +1561,10 @@ test('投影防休眠（#51）：老師頁在投影 QR 時呼叫 Screen Wake Loc
   assert.match(teacher, /syncWakeLock\(\)/);
   assert.match(teacher, /visibilitychange/);
 });
+
+test('輸入錯誤次數過多的畫面要寫出要等 10 分鐘（中英文）', () => {
+  const { gas } = fresh();
+  const html = gas.as(mail('S0000001')).page({});
+  assert.match(html, /rateLimited:\s*\{[^}]*10 分鐘/, '中文要寫 10 分鐘');
+  assert.match(html, /rateLimited:\s*\{[^}]*10 minutes/, '英文要寫 10 minutes');
+});
