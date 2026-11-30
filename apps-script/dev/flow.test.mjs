@@ -1891,3 +1891,109 @@ function inAppWarningShown(script, userAgent) {
   vm.runInContext(script, sandbox);
   return el('inapp-warning').hidden === false;
 }
+
+test('老師頁後台設定請假：寫入紀錄表與成績簿「請假」、學生重掃不覆蓋、收場後也能設請假且頁面有中英並列按鈕', () => {
+  const { gas, bookId, grade, col } = fresh();
+  const before = without(grade(), col);
+  const session = start(gas, bookId, timed(10));
+
+  assert.equal(scan(gas, 'S0000001', session).kind, 'success');
+  gas.advance(1000);
+  const marked = mark(gas, session, 'S0000003', 'excused');
+  assert.equal(marked.syncPending, true, '設定請假後要排背景同步');
+
+  const rosterOpen = gas.as(TEACHER).call('sessionRoster', session.id);
+  const s3 = rosterOpen.list.find((p) => p.sid === 'S0000003');
+  assert.equal(s3.present, false);
+  assert.equal(s3.excused, true);
+  assert.equal(s3.status, '老師請假');
+  assert.equal(rosterOpen.excused, 1);
+
+  const synced = sync(gas, session);
+  assert.equal(synced.liveError, '');
+  assert.equal(synced.liveBlocked, 0, '老師設的請假不算衝突阻擋');
+  assert.deepEqual(column(grade(), col), [1, '', '請假', '', '', '', '', '']);
+
+  // 被老師設為請假的學生自己掃碼，回傳 excused 且不覆蓋成績簿
+  assert.equal(scan(gas, 'S0000003', session).kind, 'excused');
+  gas.cache.clear();
+  gas.advance(1000);
+  scan(gas, 'S0000003', session);
+  const afterClear = gas.as(TEACHER).call('sessionRoster', session.id).list.find((p) => p.sid === 'S0000003');
+  assert.equal(afterClear.present, false, '快取被清掉也不會讓請假者自己改回出席');
+  assert.equal(afterClear.excused, true, '快取被清掉仍維持請假狀態');
+
+  const closed = close(gas, session);
+  assert.equal(closed.written, 'live', closed.error);
+  assert.equal(closed.error, '', '收場次時成績簿原本已是「請假」，不該當成錯誤回報');
+  assert.deepEqual(column(grade(), col), [1, '', '請假', '', '', '', '', '']);
+
+  // 收場之後老師也可以把別的學生設為請假
+  const afterClose = mark(gas, session, 'S0000005', 'excused');
+  assert.equal(afterClose.written, 'live', afterClose.error);
+  assert.deepEqual(column(grade(), col), [1, '', '請假', '', '請假', '', '', '']);
+  assert.equal(without(grade(), col), before, '當天欄以外一格都不動');
+
+  // 老師頁與學生頁皆含中英文並列的請假介面
+  const teacher = gas.as(TEACHER).page({});
+  const student = gas.as(mail('S0000003')).page({ s: session.id, k: session.code });
+  assert.match(teacher, /設為請假/);
+  assert.match(teacher, /Mark excused/);
+  assert.match(teacher, /請假/);
+  assert.match(teacher, /Excused/);
+  assert.match(student, /老師已為你登記請假/);
+  assert.match(student, /marked you as excused/);
+});
+
+test('老師頁後台設請假後再改回出席與未到：成績簿依序變成「請假」→ 1 → 0；老師手打在試算表的字仍不覆蓋', () => {
+  const { gas, bookId, grade, col } = fresh();
+  const session = start(gas, bookId, timed(10));
+
+  // 進行中：設請假 → 同步變「請假」→ 改為出席 → 同步變 1 → 改為未到 → 同步變 0
+  mark(gas, session, 'S0000003', 'excused');
+  assert.equal(sync(gas, session).liveError, '');
+  assert.equal(grade()[3][col], '請假');
+
+  gas.advance(1000);
+  mark(gas, session, 'S0000003', true);
+  let synced = sync(gas, session);
+  assert.equal(synced.liveError, '');
+  assert.equal(synced.liveBlocked, 0);
+  assert.equal(grade()[3][col], 1, '設請假後改為出席，成績簿要變成 1');
+
+  gas.advance(1000);
+  mark(gas, session, 'S0000003', 'excused');
+  sync(gas, session);
+  assert.equal(grade()[3][col], '請假');
+
+  gas.advance(1000);
+  mark(gas, session, 'S0000003', false);
+  synced = sync(gas, session);
+  assert.equal(synced.liveError, '');
+  assert.equal(synced.liveBlocked, 0);
+  assert.equal(grade()[3][col], 0, '設請假後改為未到，成績簿要變成 0');
+
+  // 老師自己在試算表手打的「請假」（沒透過網頁設請假）仍不能被覆蓋
+  grade()[2][col] = '請假';
+  gas.advance(1000);
+  mark(gas, session, 'S0000002', true);
+  synced = sync(gas, session);
+  assert.equal(grade()[2][col], '請假', '老師自己在試算表手打的字不能動');
+  assert.equal(synced.liveBlocked, 1);
+
+  // 收場之後：設請假 → 改為出席（1）→ 改為未到（0）一樣能改回來
+  close(gas, session);
+  mark(gas, session, 'S0000004', 'excused');
+  assert.equal(grade()[4][col], '請假');
+  gas.advance(1000);
+  const backPresent = mark(gas, session, 'S0000004', true);
+  assert.equal(backPresent.error, '');
+  assert.equal(grade()[4][col], 1, '收場後設請假再改為出席，成績簿要變成 1');
+  gas.advance(1000);
+  mark(gas, session, 'S0000004', 'excused');
+  assert.equal(grade()[4][col], '請假');
+  gas.advance(1000);
+  const backAbsent = mark(gas, session, 'S0000004', false);
+  assert.equal(backAbsent.error, '');
+  assert.equal(grade()[4][col], 0, '收場後設請假再改為未到，成績簿要變成 0');
+});

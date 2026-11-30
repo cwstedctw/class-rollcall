@@ -309,7 +309,7 @@
       return fragment;
     }
     const setBi = (el, zh, en) => el.replaceChildren(bi(zh, en));
-    const statusLabels = {'準時': 'On time', '遲到': 'Late', '老師補登': 'Marked by teacher', '老師取消': 'Cancelled by teacher'};
+    const statusLabels = {'準時': 'On time', '遲到': 'Late', '老師補登': 'Marked by teacher', '老師取消': 'Cancelled by teacher', '老師請假': 'Excused'};
     const statusText = status => statusLabels[status] ? status + ' ' + statusLabels[status] : status;
     const POLL_INTERVAL_MS = 2000;
     // 連續 2 分鐘「已簽到」人數沒變，輪詢拉長到 10 秒；人數一變或老師按任何按鈕就回到 2 秒（規格 5.6 第 11 點）。
@@ -724,9 +724,11 @@
           String(entry.sid).toLowerCase().includes(query) || String(entry.name).toLowerCase().includes(query))
         : rosterEntries;
       const present = matched.filter(entry => entry.present);
-      const absent = matched.filter(entry => !entry.present);
+      const excused = matched.filter(entry => entry.excused);
+      const absent = matched.filter(entry => !entry.present && !entry.excused);
       const groups = [];
       if (rosterFilter !== 'absent') groups.push(rosterGroup(['已到', 'Present'], present));
+      if (rosterFilter === 'all') groups.push(rosterGroup(['請假', 'Excused'], excused));
       if (rosterFilter !== 'present') groups.push(rosterGroup(['未到', 'Absent'], absent));
       const hasAny = (rosterFilter === 'present' ? present.length : rosterFilter === 'absent' ? absent.length : matched.length) > 0;
       if (query && !hasAny) {
@@ -765,16 +767,25 @@
       entries.forEach(entry => {
         const item = element('li', '');
         item.className = 'roster-entry';
-        const details = [entry.sid, entry.name, entry.present && entry.status ? statusText(entry.status) : '', entry.present ? entry.time : ''];
+        const showStatus = (entry.present || entry.excused) && entry.status;
+        const details = [entry.sid, entry.name, showStatus ? statusText(entry.status) : '', (entry.present || entry.excused) ? entry.time : ''];
         item.append(element('span', details.filter(Boolean).join('　')));
-        const button = document.createElement('button');
-        if (entry.present) setBi(button, '改為未到', 'Mark absent'); else setBi(button, '改為出席', 'Mark present');
-        button.type = 'button';
-        button.addEventListener('click', () => action(async () => {
-          showSession(await rpc('teacherMark', active.id, entry.sid, !entry.present));
-          if (rosterVisible) await loadRoster();
-        }));
-        item.append(button);
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+        const addMarkButton = (labelZh, labelEn, value) => {
+          const button = document.createElement('button');
+          setBi(button, labelZh, labelEn);
+          button.type = 'button';
+          button.addEventListener('click', () => action(async () => {
+            showSession(await rpc('teacherMark', active.id, entry.sid, value));
+            if (rosterVisible) await loadRoster();
+          }));
+          actions.append(button);
+        };
+        if (!entry.present) addMarkButton('改為出席', 'Mark present', true);
+        if (!entry.excused) addMarkButton('設為請假', 'Mark excused', 'excused');
+        if (entry.present || entry.excused) addMarkButton('改為未到', 'Mark absent', false);
+        item.append(actions);
         list.append(item);
       });
       group.append(list);

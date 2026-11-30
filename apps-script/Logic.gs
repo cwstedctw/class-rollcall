@@ -145,17 +145,17 @@ function checkinExtras_(rows, session, roster, sid) {
 
 function presentSet_(checkins) {
   const present = {};
-  const cancelled = new Set();
+  const blocked = new Set();
   for (const checkin of checkins) {
     const sid = normSid_(checkin.sid);
     if (!sid) continue;
-    if (checkin.status === '老師取消') {
-      cancelled.add(sid);
+    if (checkin.status === '老師取消' || checkin.status === '老師請假') {
+      blocked.add(sid);
       delete present[sid];
     } else if (checkin.status === '老師補登') {
-      cancelled.delete(sid);
+      blocked.delete(sid);
       present[sid] = checkin;
-    } else if (!cancelled.has(sid) && (checkin.status === '準時' || checkin.status === '遲到')) {
+    } else if (!blocked.has(sid) && (checkin.status === '準時' || checkin.status === '遲到')) {
       present[sid] = checkin;
     }
   }
@@ -164,7 +164,7 @@ function presentSet_(checkins) {
 
 /**
  * 老師最後一次手動決定是「取消」的學號（2026-11-24 即時寫入用）。
- * 判法與 presentSet_ 同一套：老師取消之後，學生自己再掃不算數，只有老師補登能改回來。
+ * 判法與 presentSet_ 同一套：老師取消之後，學生自己再掃不算數，只有老師補登或改設請假能改回來。
  */
 function cancelledSids_(checkins) {
   const cancelled = new Set();
@@ -172,9 +172,35 @@ function cancelledSids_(checkins) {
     const sid = normSid_(checkin.sid);
     if (!sid) continue;
     if (checkin.status === '老師取消') cancelled.add(sid);
-    else if (checkin.status === '老師補登') cancelled.delete(sid);
+    else if (checkin.status === '老師補登' || checkin.status === '老師請假') cancelled.delete(sid);
   }
   return cancelled;
+}
+
+/**
+ * 老師最後一次手動決定是「請假」的學號。
+ * 老師設為請假之後，學生自己再掃不算數，只有老師補登或取消能改掉。
+ */
+function excusedSids_(checkins) {
+  const excused = new Set();
+  for (const checkin of checkins) {
+    const sid = normSid_(checkin.sid);
+    if (!sid) continue;
+    if (checkin.status === '老師請假') excused.add(sid);
+    else if (checkin.status === '老師補登' || checkin.status === '老師取消') excused.delete(sid);
+  }
+  return excused;
+}
+
+/** 這一場曾經透過點名網頁設過「老師請假」的學號（用來區分網頁寫進去的「請假」與老師在試算表自己手打的字）。 */
+function everExcusedSids_(checkins) {
+  const seen = new Set();
+  for (const checkin of checkins) {
+    if (checkin.status !== '老師請假') continue;
+    const sid = normSid_(checkin.sid);
+    if (sid) seen.add(sid);
+  }
+  return seen;
 }
 
 /** 成績簿日期欄一格的狀態：blank 空白、zero 0、one 1、other 其他內容（文字、公式、別的數字）。 */
@@ -191,38 +217,49 @@ function cellState_(value) {
  *   沒簽到、格子卻是 1＝老師自己在試算表填的，保留不動（kept 計數）。
  *   格子是 0、1、空白以外的內容一律不碰（blocked 記下列號）。
  */
-function liveChanges_(rows, col, roster, present, cancelled, final) {
+function liveChanges_(rows, col, roster, present, cancelled, final, excused = new Set(), everExcused = new Set()) {
   const changes = [];
   const blocked = [];
   let kept = 0;
   let ones = 0;
   roster.forEach(person => {
-    const state = cellState_(rows[person.row][col]);
-    if (state === 'other') {
+    const raw = rows[person.row][col];
+    const state = cellState_(raw);
+    const isExcused = excused.has(person.sid);
+    const canReplaceExcused = raw === '請假' && everExcused.has(person.sid);
+    if (isExcused && raw === '請假') return;
+    if (state === 'other' && !canReplaceExcused) {
       blocked.push(person.row);
       return;
     }
     let target = null;
     if (hasAttendance_(present, person.sid)) target = 1;
+    else if (isExcused) target = '請假';
     else if (cancelled.has(person.sid)) target = 0;
     else if (final && state === 'blank') target = 0;
     else if (state === 'one') kept++;
-    const already = target === 1 ? state === 'one' : state === 'zero';
-    if (target !== null && !already) changes.push({ row: person.row, value: target });
+    const already = target === 1 ? state === 'one' : target === 0 ? state === 'zero' : false;
+    if (target !== null && !already) {
+      changes.push(canReplaceExcused
+        ? { row: person.row, value: target, fromExcused: true }
+        : { row: person.row, value: target });
+    }
     if (target === 1) ones++;
   });
   return { changes, blocked, kept, ones };
 }
 
-/** 「名冊上誰出席、誰被老師取消」的指紋；跟上次寫進成績簿時的不一樣，就代表有東西還沒寫。 */
-function liveSignature_(roster, present, cancelled) {
+/** 「名冊上誰出席、誰被老師取消、誰請假」的指紋；跟上次寫進成績簿時的不一樣，就代表有東西還沒寫。 */
+function liveSignature_(roster, present, cancelled, excused = new Set()) {
   const here = roster.filter(person => hasAttendance_(present, person.sid)).map(person => person.sid);
   const gone = roster.filter(person => !hasAttendance_(present, person.sid) && cancelled.has(person.sid))
     .map(person => person.sid);
-  const text = here.join(',') + '|' + gone.join(',');
+  const leave = roster.filter(person => !hasAttendance_(present, person.sid) && excused.has(person.sid))
+    .map(person => person.sid);
+  const text = here.join(',') + '|' + gone.join(',') + (leave.length ? '|' + leave.join(',') : '');
   let hash = 5381;
   for (let i = 0; i < text.length; i++) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0;
-  return here.length + ':' + gone.length + ':' + hash.toString(36);
+  return here.length + ':' + gone.length + (leave.length ? ':' + leave.length : '') + ':' + hash.toString(36);
 }
 
 /** 給畫面看的雙語訊息：第一行中文、第二行英文。每則訊息固定兩行，訊息之間也用換行接。 */
