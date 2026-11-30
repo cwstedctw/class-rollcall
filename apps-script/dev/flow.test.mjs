@@ -1380,3 +1380,17 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+test('老師頁：有設開放分鐘數時投影頁顯示開始與結束時間，結束後卡片也顯示結束時間（中英文並列）', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(5));
+  assert.equal(session.closesAtMs, NOW + 5 * 60_000);
+  const extended = extend(gas, session, 2);
+  assert.equal(extended.closesAtMs, NOW + 7 * 60_000);
+
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /結束時間/);
+  assert.match(teacher, /Closes at/);
+  assert.match(teacher, /id="closed-time"/);
+  assert.match(teacher, /Closed at/);
+});
