@@ -2788,6 +2788,9 @@ test('QA 複驗 F3②：已結束的場次重抓名單失敗，隔幾秒自己�
   assert.equal(g.rosterStale, false);
 });
 
+// QA（G）：#42 的測試原本用全系統共用的 setClassroomLocation，改成開場時帶進這一場的教室位置。
+const FENCE = { latitude: 25, longitude: 121, radiusMeters: 100 };
+
 test('新增點名時位置偵測：學生簽到頁要求瀏覽器取得當次位置', () => {
   const { gas, bookId } = fresh();
   const session = start(gas, bookId);
@@ -2801,20 +2804,22 @@ test('教室位置檢查：沒有設定時照常簽到；設定後範圍內成�
   const { gas, bookId } = fresh();
   const legacy = start(gas, bookId);
   assert.equal(gas.as(mail('S0000001')).call('checkInByCode', legacy.code).kind, 'success');
+  close(gas, legacy);
 
-  gas.as(TEACHER).call('setClassroomLocation', 25, 121, 100);
-  const session = start(gas, bookId);
+  // QA（G）：教室位置改成跟著每一場、開場時帶進來；沒帶位置的請求回 locationRequired，學生頁會先取位置再送。
+  gas.setNow(NOW + DAY);
+  const session = gas.as(TEACHER).call('startSession', bookId, { rotateSec: 20, lateAfterMin: 0 }, FENCE);
   assert.equal(gas.as(mail('S0000002')).call('checkInByCode', session.code,
     { latitude: 25, longitude: 121 }).kind, 'success');
   assert.equal(gas.as(mail('S0000003')).call('checkInByCode', session.code,
     { latitude: 26, longitude: 122 }).kind, 'outsideClassroom');
-  assert.equal(gas.as(mail('S0000004')).call('checkInByCode', session.code).kind, 'locationUnavailable');
+  assert.equal(gas.as(mail('S0000004')).call('checkInByCode', session.code).kind, 'locationRequired');
+  assert.equal(gas.as(mail('S0000005')).call('checkInByCode', session.code, { latitude: 'x' }).kind, 'locationUnavailable');
 });
 
 test('教室位置檢查：成功簽到的紀錄列不包含學生座標', () => {
   const { gas, bookId } = fresh();
-  gas.as(TEACHER).call('setClassroomLocation', 25, 121, 100);
-  const session = start(gas, bookId);
+  const session = gas.as(TEACHER).call('startSession', bookId, { rotateSec: 20, lateAfterMin: 0 }, FENCE);
   const latitude = 25.0001;
   const longitude = 121.0001;
 
@@ -2829,8 +2834,7 @@ test('教室位置檢查：成功簽到的紀錄列不包含學生座標', () =>
 
 test('過期 QR 後改用手動碼：位置檢查啟用時學生頁仍要求取得定位', () => {
   const { gas, bookId } = fresh();
-  gas.as(TEACHER).call('setClassroomLocation', 25, 121, 100);
-  const session = start(gas, bookId);
+  const session = gas.as(TEACHER).call('startSession', bookId, { rotateSec: 20, lateAfterMin: 0 }, FENCE);
   gas.advance(80_000);
   const staleQrPage = gas.as(mail('S0000001')).page({ s: session.id, k: session.code });
   const result = pageResult(staleQrPage);
@@ -2839,3 +2843,178 @@ test('過期 QR 後改用手動碼：位置檢查啟用時學生頁仍要求取�
   assert.equal(result.requiresLocation, true,
     '即使舊 QR 無效，手動輸入新碼之前也要先取得位置');
 });
+
+// ───────── QA 第 G 件：定位簽到（PR #42、Issue #27）收成「預設關閉、跟著每一場」 ─────────
+
+// 把學生頁的 script 放進假瀏覽器跑：google.script.run 接到假環境，navigator.geolocation 由測試決定。
+function studentSim(gas, sid, params, geo = null) {
+  const html = gas.as(mail(sid)).page(params);
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const events = [];
+  const textOf = (node) => (node == null ? '' : typeof node === 'string' ? node
+    : (node.textContent || '') + (node.parts || node.children || []).map(textOf).join(''));
+  const elements = {};
+  const el = (id) => (elements[id] ??= {
+    id, value: '', hidden: true, dataset: {}, listeners: {}, children: [], readOnly: false, disabled: false,
+    addEventListener(name, fn) { this.listeners[name] = fn; }, remove() {}, select() {},
+    replaceChildren(...items) { this.children = items; },
+    requestSubmit() { this.listeners.submit({ preventDefault() {} }); },
+    get text() { return this.children.map(textOf).join(' '); },
+  });
+  const runner = (ok) => new Proxy({}, { get: (_, name) => (...args) => {
+    events.push(['rpc', name, args]);
+    setTimeout(() => ok(gas.as(mail(sid)).call(name, ...args)), 0);
+  } });
+  const sandbox = {
+    document: {
+      getElementById: el,
+      createElement: (tag) => ({ tag, textContent: '', parts: [], append(...items) { this.parts.push(...items); } }),
+      createDocumentFragment: () => ({ parts: [], append(...items) { this.parts.push(...items); } }),
+    },
+    navigator: { userAgent: 'Mozilla/5.0', geolocation: geo && {
+      getCurrentPosition(ok, fail) { events.push(['geo']); setTimeout(() => geo(ok, fail), 0); },
+    } },
+    setTimeout, clearTimeout, Math, Promise,
+    google: { script: { run: { withSuccessHandler: (ok) => ({ withFailureHandler: () => runner(ok) }) }, url: { getLocation() {} } } },
+  };
+  vm.createContext(sandbox);
+  el('initial-result').value = JSON.stringify(pageResult(html));
+  vm.runInContext(script, sandbox);
+  return { el, events, html, rpcs: () => events.filter((e) => e[0] === 'rpc'), geos: () => events.filter((e) => e[0] === 'geo') };
+}
+const tickle = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise((resolve) => setTimeout(resolve, 0)); };
+const at = (latitude, longitude) => (ok) => ok({ coords: { latitude, longitude } });
+
+test('QA G1：預設關閉——老師沒勾就跟沒有這個功能一樣：不要求位置、學生頁不出現位置的字、不問權限', async () => {
+  const { gas, bookId } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /<input type="checkbox" id="location-check">/, '開始點名的表單有這個選項，預設沒勾');
+  assert.ok(!/id="location-check"[^>]*checked/.test(teacher));
+  const session = start(gas, bookId);
+  assert.equal(session.locationCheck, null);
+  const qr = pageResult(gas.as(mail('S0000001')).page({ s: session.id, k: session.code }));
+  assert.equal(qr.kind, 'success');
+  assert.equal(qr.requiresLocation, undefined);
+  const sim = studentSim(gas, 'S0000002', {}, at(25, 121));
+  assert.equal(sim.el('location-note').hidden, true, '說明不出現');
+  sim.el('code').value = tick(gas, session).code;
+  sim.el('code').listeners.input({});
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  await tickle();
+  assert.equal(sim.geos().length, 0, '不問位置權限');
+  assert.deepEqual(sim.rpcs().map((e) => [e[1], e[2].length > 1 && e[2][1] !== undefined]), [['checkInByCode', false]], '不帶位置');
+  assert.equal(stateOf(gas, session, 'S0000002').state, '出席');
+  assert.equal(gas.props.get('classroom_geofence'), undefined);
+  assert.ok(!('setClassroomLocation' in gas.ctx) || typeof gas.ctx.setClassroomLocation !== 'function', '全系統共用的教室位置拿掉了');
+});
+
+test('QA G2：教室位置跟著每一場——另一門課不受影響；重新開放沿用原本的；亂填的位置擋下', () => {
+  const { gas, bookId } = fresh();
+  const demo = gas.as(TEACHER).call('createDemoBook');
+  const fenced = gas.as(TEACHER).call('startSession', bookId, timed(10), FENCE);
+  assert.deepEqual(fenced.locationCheck, { radiusMeters: 100 }, '老師頁看得到這一場有檢查（只給半徑，不給座標）');
+  assert.ok(!JSON.stringify(fenced).includes('121'), '畫面資料不帶教室座標');
+  const plain = gas.as(TEACHER).call('startSession', demo.id, timed(10));
+  assert.equal(plain.locationCheck, null);
+  assert.equal(gas.as(mail('S0000001')).call('checkInByCode', fenced.code, { latitude: 30, longitude: 121 }).kind, 'outsideClassroom');
+  // 另一門課沒勾：不用位置就簽得進去（demo 成績簿裡有老師自己的測試帳號，回 teacherTest 表示沒被位置擋）
+  assert.notEqual(gas.as(TEACHER).call('checkInByCode', plain.code).kind, 'locationRequired');
+
+  close(gas, fenced);
+  const again = gas.as(TEACHER).call('startSession', bookId, timed(10), null);
+  assert.equal(again.id, fenced.id);
+  assert.deepEqual(again.locationCheck, { radiusMeters: 100 }, '重新開放沿用那一場原本的設定');
+  assert.equal(gas.as(mail('S0000002')).call('checkInByCode', again.code).kind, 'locationRequired');
+
+  for (const bad of [{ latitude: 91, longitude: 0, radiusMeters: 100 }, { latitude: 25, longitude: 121, radiusMeters: 10 },
+    { latitude: 25, longitude: 121, radiusMeters: 5000 }, { latitude: 'a', longitude: 121, radiusMeters: 100 }]) {
+    assert.throws(() => gas.as(TEACHER).call('startSession', demo.id, timed(10), bad), /位置|半徑/);
+  }
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /這台裝置拿不到位置，這一場沒有開始。/, '老師拿不到位置：講清楚、不開成沒有基準的檢查');
+  assert.match(teacher, /This device couldn’t get a location, so the roll call did not start\./);
+  assert.match(teacher, /const location = byId\('location-check'\)\.checked \? await teacherLocation\(\) : null;/);
+});
+
+test('QA G3：學生端——先看到說明才問權限；範圍內簽到成功、範圍外與拿不到位置都講清楚，不會一直重試', async () => {
+  const { gas, bookId } = fresh();
+  const session = gas.as(TEACHER).call('startSession', bookId, timed(10), FENCE);
+  for (const [sid, geo, want] of [
+    ['S0000001', at(25.0002, 121.0002), 'success'],
+    ['S0000002', at(25.1, 121), 'outsideClassroom'],
+    ['S0000003', (ok, fail) => fail({ code: 1 }), 'locationUnavailable'],
+  ]) {
+    const sim = studentSim(gas, sid, { s: session.id, k: tick(gas, session).code }, geo);
+    assert.equal(pageResult(sim.html).kind, 'locationRequired');
+    await tickle();
+    assert.equal(sim.geos().length, 0, '還沒按按鈕之前不問權限');
+    assert.match(sim.el('heading').text + sim.el('message').text, /這一場會確認你是否在教室附近/);
+    assert.match(sim.el('message').text, /位置只用來比對，不會存下來/);
+    assert.equal(sim.el('location-go').hidden, false, '有一顆按鈕讓學生按了才問');
+    sim.el('location-go').listeners.click();
+    await tickle(10);
+    assert.equal(sim.geos().length, 1, '只問一次，不會一直重試');
+    const rpcs = sim.rpcs();
+    if (want === 'locationUnavailable') {
+      assert.equal(rpcs.length, 0, '拿不到位置就不送');
+      assert.match(sim.el('message').text, /老師可以在名單上直接幫你標出席/);
+    } else {
+      assert.equal(rpcs.at(-1)[1], 'checkInForSessionByLocation');
+    }
+    assert.match(sim.el('heading').text, want === 'success' ? /簽到成功/ : want === 'outsideClassroom' ? /不在教室附近/ : /拿不到你的位置/);
+  }
+  assert.equal(stateOf(gas, session, 'S0000001').state, '出席');
+  assert.equal(stateOf(gas, session, 'S0000002').state, '');
+});
+
+test('QA G4：學生的座標不寫進任何試算表、紀錄、診斷、屬性與快取', () => {
+  const { gas, bookId } = fresh();
+  const session = gas.as(TEACHER).call('startSession', bookId, timed(10), FENCE);
+  const spots = { latitude: 25.000371, longitude: 121.000529 };
+  assert.equal(gas.as(mail('S0000001')).call('checkInByCode', session.code, spots).kind, 'success');
+  assert.equal(gas.as(mail('S0000002')).call('checkInForSessionByLocation', session.id, session.code, { latitude: 25.123457, longitude: 121.98765 }).kind, 'outsideClassroom');
+  const everything = JSON.stringify([...gas.books.values()].map((book) => book.tabs.map((tab) => tab.data)))
+    + gas.logs.join('\n') + JSON.stringify([...gas.props.entries()]) + JSON.stringify([...gas.cache.entries()]);
+  for (const value of ['25.000371', '121.000529', '25.123457', '121.98765']) {
+    assert.ok(!everything.includes(value), `${value} 不能出現在任何地方`);
+  }
+});
+
+test('QA G5：跟其他功能一起——自動送出先拿位置、格式錯誤不變、老師手動標不受影響、快取不見照紀錄回答不問位置、到達時間照後端收到請求那一刻', async () => {
+  const { gas, bookId } = fresh();
+  const session = gas.as(TEACHER).call('startSession', bookId, { durationMin: 30, rotateSec: 0, lateAfterMin: 1 }, FENCE);
+
+  // #18：手動輸入滿 6 碼自動送出，要先拿到位置再送
+  const sim = studentSim(gas, 'S0000001', {}, at(25, 121));
+  assert.equal(sim.el('location-note').hidden, false, '這一場有檢查：輸入框上方有說明');
+  sim.el('code').value = session.code;
+  sim.el('code').listeners.input({});
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  await tickle(10);
+  const order = sim.events.map((e) => e[0] === 'geo' ? 'geo' : e[1]);
+  assert.deepEqual(order, ['geo', 'checkInByCode'], '先拿位置再送');
+  assert.equal(JSON.stringify(sim.rpcs()[0][2][1]), JSON.stringify({ latitude: 25, longitude: 121 }), '送出的是剛拿到的位置');
+
+  // #41：格式錯誤照舊回 format，不因為位置檢查變成別的
+  assert.equal(gas.as(mail('S0000002')).call('checkInByCode', '12', { latitude: 25, longitude: 121 }).kind, 'format');
+  assert.equal(gas.as(mail('S0000002')).call('checkInByCode', '12').kind, 'format');
+
+  // 老師手動標四種狀態，跟位置無關
+  for (const choice of ['出席', '遲到', '缺席', '請假']) mark(gas, session, 'S0000003', choice);
+  assert.equal(stateOf(gas, session, 'S0000003').state, '請假');
+
+  // F1：快取不見時照紀錄回答，不問位置、也不被位置擋
+  gas.cache.clear();
+  assert.equal(gas.as(mail('S0000001')).call('checkInByCode', session.code).kind, 'duplicate');
+  assert.equal(gas.as(mail('S0000003')).call('checkInByCode', session.code).kind, 'excused');
+  assert.equal(gas.as(mail('S0000001')).call('checkInByCode', session.code, { latitude: 40, longitude: 0 }).kind, 'duplicate', '已經簽到的人不會因為位置變成範圍外');
+
+  // E1：到達時間是後端收到請求那一刻（手機取位置花的時間算在學生那邊，送出之前）；後端讀紀錄慢不會拖到遲到
+  gas.setNow(session.openedAtMs + 59_000);
+  const restore = onLogRead(gas, () => gas.advance(5_000));
+  const late = gas.as(mail('S0000004')).call('checkInByCode', session.code, { latitude: 25, longitude: 121 });
+  restore();
+  assert.equal(late.status, '準時');
+  assert.equal(late.time, taipeiTime(session.openedAtMs + 59_000));
+});
+function taipeiTime(ms) { return new Date(ms + 8 * 3600_000).toISOString().slice(11, 19); }

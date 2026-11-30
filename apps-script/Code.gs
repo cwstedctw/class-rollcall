@@ -2,8 +2,9 @@
 const DEFAULT_OPTIONS_ = { durationMin: 10, rotateSec: 20, lateAfterMin: 0 };
 // 收場次時離結束不到這麼久，先等晚到的簽到落地再讀紀錄（規格 5.7 第 5 點）。
 const SETTLE_MS_ = 2500;
-const CLASSROOM_LOCATION_KEY_ = 'classroom_geofence';
-const DEFAULT_CLASSROOM_RADIUS_M_ = 100;
+// 定位簽到（PR #42、Issue #27，QA 第 G 件）：預設關閉；老師在「開始點名」勾了才在那一場存教室中心與半徑。
+// 半徑預設 100 公尺、可設 50–500：手機在室內的定位誤差常有幾十公尺，太小會把人在教室的同學擋掉；太大就等於沒檢查。
+const LOCATION_RADIUS_ = { initial: 100, min: 50, max: 500 };
 // 指令碼屬性的快照：一次執行（一個網頁請求或一次老師操作）只讀一次，之後都從這裡拿。
 // 讀寫屬性每次約 0.05–0.15 秒（2026-11-24 實測），老師頁開機原本要讀三十幾次。
 // 等過鎖、睡過、或隔了一段時間要再確認場次狀態之前，先呼叫 staleProps_() 讓它重讀。
@@ -30,9 +31,9 @@ function doGet(e) {
   if (viaQr) {
     result = studentRequest_(() => checkInForSession_(email, params.s, params.k));
   }
-  // The stale-QR page also offers manual-code check-in. Carry the location
-  // requirement to that form even when the QR request itself was rejected.
-  if (sidFromEmail_(email) && classroomGeofence_()) {
+  // 這一場（或掃到的不是開著的場次時，任何一場開著的）有開位置檢查：學生頁在輸入框上方先放說明，
+  // 送出手動碼之前先取位置（掃到過期 QR 改輸入手動碼時也一樣）。沒開的話這個欄位不出現。
+  if (sidFromEmail_(email) && result.kind !== 'locationRequired' && locationNeededForPage_(params.s)) {
     result.requiresLocation = true;
   }
   // 非東華帳號：附上「用東華帳號簽到」按鈕要去的網址（帶東華網域，Google 會挑或要求登入東華帳號）。
@@ -63,9 +64,7 @@ function checkInByCode(code, location) {
     if (matches.length > 1) return studentResult_('ambiguous');
     if (matches.length === 1) {
       matchedId = matches[0].id;
-      const locationResult = classroomLocationResult_(location);
-      if (locationResult) return locationResult;
-      return recordStudentCheckin_(matches[0], email, sid, '手動碼', now);
+      return recordStudentCheckin_(matches[0], email, sid, '手動碼', now, location);
     }
     if (!open.length) return studentResult_('closed');
     if (checks[0].check.reason === 'format') return studentResult_('format');
@@ -90,45 +89,41 @@ function checkInForSessionByLocation(id, code, location) {
   return result;
 }
 
-function setClassroomLocation(latitude, longitude, radiusMeters) {
-  requireTeacher_();
-  const lat = Number(latitude);
-  const lon = Number(longitude);
-  const radius = Number(radiusMeters);
-  if (!Number.isFinite(lat) || lat < -90 || lat > 90 ||
-      !Number.isFinite(lon) || lon < -180 || lon > 180) {
-    throw new Error(bi_('無法設定教室位置，請重新取得定位。', 'Could not set the classroom location. Try getting the location again.'));
-  }
-  if (!Number.isInteger(radius) || radius < 10 || radius > 1000) {
-    throw new Error(bi_('範圍請設定為 10 到 1000 公尺。', 'Set the radius to 10–1000 metres.'));
-  }
-  setProps_({ [CLASSROOM_LOCATION_KEY_]: JSON.stringify({ lat, lon, radiusMeters: radius }) });
-  return { enabled: true, radiusMeters: radius };
-}
-
-function clearClassroomLocation() {
-  requireTeacher_();
-  deleteProp_(CLASSROOM_LOCATION_KEY_);
-  return { enabled: false, radiusMeters: DEFAULT_CLASSROOM_RADIUS_M_ };
-}
-
-function classroomGeofence_() {
-  const raw = prop_(CLASSROOM_LOCATION_KEY_);
-  if (!raw) return null;
-  try {
-    const fence = JSON.parse(raw);
-    if (Number.isFinite(fence.lat) && Number.isFinite(fence.lon) &&
-        Number.isInteger(fence.radiusMeters) && fence.radiusMeters >= 10 && fence.radiusMeters <= 1000) return fence;
-  } catch (err) { /* Ignore invalid saved settings. */ }
-  return null;
-}
-
-function classroomLocationResult_(location) {
-  const fence = classroomGeofence_();
-  if (!fence) return null;
-  if (!location || typeof location !== 'object') return studentResult_('locationUnavailable');
+// 老師開場時帶進來的教室位置：沒勾（null／undefined）就是不檢查；有帶就要是合理的經緯度與半徑。
+function geofenceFrom_(location) {
+  if (location == null) return null;
   const lat = Number(location.latitude);
   const lon = Number(location.longitude);
+  const radius = location.radiusMeters == null ? LOCATION_RADIUS_.initial : Number(location.radiusMeters);
+  if (typeof location !== 'object' || !Number.isFinite(lat) || lat < -90 || lat > 90 ||
+      !Number.isFinite(lon) || lon < -180 || lon > 180) {
+    throw new Error(bi_('拿到的位置不正確，這一場沒有開始。請重新整理後再試，或取消勾選位置檢查。',
+      'The location looks wrong, so the roll call did not start. Reload and try again, or untick the location check.'));
+  }
+  if (!Number.isInteger(radius) || radius < LOCATION_RADIUS_.min || radius > LOCATION_RADIUS_.max) {
+    throw new Error(bi_('範圍半徑請設 ' + LOCATION_RADIUS_.min + ' 到 ' + LOCATION_RADIUS_.max + ' 公尺。',
+      'Set the radius to ' + LOCATION_RADIUS_.min + '–' + LOCATION_RADIUS_.max + ' metres.'));
+  }
+  return { lat, lon, radiusMeters: radius };
+}
+
+// 學生頁要不要先準備取位置：掃到的那一場開著就看那一場；不是的話（直接開網址、掃到過期或結束的場次），
+// 看現在有沒有任何一場開著的有勾位置檢查。
+function locationNeededForPage_(sessionId) {
+  const now = Date.now();
+  const scanned = readSession_(sessionId);
+  if (scanned && sessionPhase_(scanned, now) === 'open') return Boolean(scanned.geofence);
+  return openSessions_().some(s => sessionPhase_(s, now) === 'open' && s.geofence);
+}
+
+// 這一場有勾位置檢查時，比對學生的位置：沒帶位置回 locationRequired（學生頁會先取位置再送一次），
+// 帶了但不是座標回 locationUnavailable，超出範圍回 outsideClassroom，在範圍內回 null。座標只在這裡算，不存。
+function locationResult_(session, location) {
+  const fence = session.geofence;
+  if (!fence) return null;
+  if (location == null) return studentResult_('locationRequired');
+  const lat = typeof location === 'object' ? Number(location.latitude) : NaN;
+  const lon = typeof location === 'object' ? Number(location.longitude) : NaN;
   if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) {
     return studentResult_('locationUnavailable');
   }
@@ -188,9 +183,6 @@ function teacherBoot() {
     // 老師頁用這個數字決定要不要出現「清掉測試場次」按鈕。
     testSessionCount: closed.filter(s => demoIds.has(s.bookId)).length,
     defaults: readOptions_(),
-    classroomLocation: classroomGeofence_()
-      ? { enabled: true, radiusMeters: classroomGeofence_().radiusMeters }
-      : { enabled: false, radiusMeters: DEFAULT_CLASSROOM_RADIUS_M_ },
     needsGradeFolder: !prop_('GRADE_FOLDER_ID'),
     // Issue #56：老師頁首頁「打開點名紀錄」的連結。只在老師的開機資料裡給（requireTeacher_ 之後），學生端拿不到。
     // 用 ID 組網址，不另外開一次試算表。
@@ -255,9 +247,12 @@ function saveGradeFolder(urlOrId) {
   });
 }
 
-function startSession(bookId, opts) {
+// location：老師勾了「確認學生在教室附近」才有，是老師裝置當下的 { latitude, longitude, radiusMeters }。
+// 只存在這一場；今天已經開過的那一場重新開放時沿用它原本的設定，這次帶的不管。
+function startSession(bookId, opts, location) {
   requireTeacher_();
   const settings = options_(opts);
+  const geofence = geofenceFrom_(location);
 
   return locked_(() => {
     const course = courseCatalog_().courses.find(item => item.id === bookId);
@@ -316,6 +311,7 @@ function startSession(bookId, opts) {
       live: initial.kind !== 'missing',
       liveSig: liveSignature_(roster.list, {}, new Set()),
       liveSynced: 0,
+      geofence,
     };
     log.getSheetByName('場次').appendRow(sessionLogRow_(session));
     SpreadsheetApp.flush();
@@ -1003,6 +999,8 @@ function sessionView_(s, count) {
     upgradeCount: s.upgradeCount || 0, warning: s.warning || '', mismatches: s.mismatches || [],
     live: Boolean(s.live), syncPending, recordCount, liveSynced: s.liveSynced || 0, liveError: s.liveError || '',
     liveBlocked: s.liveBlocked || 0, keptManual: s.keptManual || 0,
+    // 這一場有沒有勾位置檢查：老師頁只需要知道半徑，教室中心的座標不送出去。
+    locationCheck: s.geofence ? { radiusMeters: s.geofence.radiusMeters } : null,
     error: [s.error, s.logPending && bi_('場次摘要待同步到點名紀錄。',
       'The session summary is waiting to sync to the roll-call log.')].filter(Boolean).join('\n'),
   };
@@ -1031,9 +1029,9 @@ function studentResult_(kind, details) {
     stale: '這個連結是舊的，請輸入投影幕上的 6 碼。',
     wrong: 'QR 過期了，請重新掃投影幕上的 QR，或輸入目前顯示的 6 碼。',
     duplicate: '你已經簽到了。',
-    locationRequired: '點名需要確認你目前的位置。',
-    locationUnavailable: '無法取得定位，請允許瀏覽器定位並再試一次；仍無法定位請找老師。',
-    outsideClassroom: '目前定位不在教室範圍內，這次點名沒有成功；若定位有誤，請找老師協助。',
+    locationRequired: '這一場會確認你是否在教室附近，請允許使用位置。',
+    locationUnavailable: '拿不到你的位置，請找老師，老師可以在名單上幫你標出席。',
+    outsideClassroom: '你現在的位置不在教室附近，這次沒有簽到；人在教室的話請找老師。',
     cancelled: '老師已將你這堂改為未到，請當面找老師。',
     excused: '老師已為你登記請假，若已到課請當面找老師。',
     notInRoster: '你不在這門課的名冊上，已記下來，請下課找老師。',
@@ -1076,17 +1074,17 @@ function checkInForSession_(email, id, code, location) {
   if (!checkCode_(code, session, now, hmac_).ok) {
     return studentResult_(recordWrongCode_(id, sid) ? 'rateLimited' : 'wrong');
   }
-  if (classroomGeofence_()) {
-    if (!location) return studentResult_('locationRequired', { sessionId: id, code });
-    const locationResult = classroomLocationResult_(location);
-    if (locationResult) return locationResult;
-  }
-  return recordStudentCheckin_(session, email, sid, 'QR', now);
+  const result = recordStudentCheckin_(session, email, sid, 'QR', now, location);
+  // 掃 QR 進來、這一場要位置：把場次與碼帶回學生頁，學生按了按鈕、拿到位置後用 checkInForSessionByLocation 再送一次。
+  if (result.kind === 'locationRequired') Object.assign(result, { sessionId: id, code: String(code) });
+  return result;
 }
 
 // arrivedAt＝學生的請求一進來、檢查完碼的那個時間（立霧複驗 E1）：準時／遲到與寫進紀錄的時間都用它，
 // 後面讀紀錄、讀名冊花掉的時間不會讓剛好在門檻前掃到的人變成遲到。「場次還開著嗎」仍照寫入當下判斷。
-function recordStudentCheckin_(session, email, sid, source, arrivedAt = Date.now()) {
+// location＝學生的瀏覽器回報的位置（這一場有勾位置檢查才用得到），只拿來比對，不寫進任何地方。
+// 位置只擋「要新記一列出席」的那一步：快取或紀錄裡已經有結果的（已簽到、老師標的狀態）照結果回答，不問位置。
+function recordStudentCheckin_(session, email, sid, source, arrivedAt = Date.now(), location = null) {
   const key = checkinCacheKey_(session.id, sid);
   const teacherKey = teacherCacheKey_(session.id, sid);
   const wrongKey = wrongCodeKey_(session.id, sid);
@@ -1133,6 +1131,10 @@ function recordStudentCheckin_(session, email, sid, source, arrivedAt = Date.now
       if (known.cache === 'cancelled' || known.cache === 'excused') return studentResult_(known.cache);
       return studentResult_('duplicate', Object.assign(details, { time: taipeiTime_(known.cache) }));
     }
+  }
+  if (student) {
+    const where = locationResult_(session, location);
+    if (where) return where;
   }
   // Check the authoritative state after resolving the roster and opening the log.
   staleProps_();

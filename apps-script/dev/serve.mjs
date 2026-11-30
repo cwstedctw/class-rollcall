@@ -16,8 +16,7 @@ const gas = makeGas({ serviceUrl });
 seed(gas);
 
 const rpcFunctions = new Set([
-  'checkInByCode', 'checkInForSessionByLocation', 'teacherBoot', 'setClassroomLocation',
-  'clearClassroomLocation', 'saveGradeFolder', 'startSession', 'teacherTick',
+  'checkInByCode', 'checkInForSessionByLocation', 'teacherBoot', 'saveGradeFolder', 'startSession', 'teacherTick',
   'sessionRoster', 'teacherMark', 'applyTopUp',
   'createDemoBook', 'setup', 'clearTestSessions', 'syncLive',
   'extendSession', 'closeSession',

@@ -124,6 +124,7 @@
       </div>
       <p id="message" hidden></p>
       <dl id="details" hidden></dl>
+      <button type="button" id="location-go" hidden>確認位置並簽到 <span class="en" lang="en">Check my location and check in</span></button>
       <div id="switch" hidden>
         <ol>
           <li>按下面的「用東華帳號簽到」。
@@ -139,8 +140,8 @@
       </div>
     </div>
     <form id="manual" hidden>
-      <p id="location-note" class="small" hidden>這場點名已啟用位置檢查。你按下簽到後，定位座標會傳送到點名系統即時比對；只用於這次點名，不會保存精確座標。
-        <span class="en" lang="en">Location check is on for this roll call. After you check in, your coordinates are sent to the roll-call system for an immediate check; they are used only for this roll call and are not saved.</span></p>
+      <p id="location-note" class="small" hidden>這一場會確認你是否在教室附近。按下簽到時，手機會問你是否允許使用位置；位置只用來比對，不會存下來。
+        <span class="en" lang="en">This roll call checks that you’re near the classroom. When you check in, your phone will ask to use your location. It’s only compared, never saved.</span></p>
       <label for="code">輸入投影幕上的 6 碼 <span class="en" lang="en">Enter the 6-character code on the screen</span></label>
       <input id="code" name="code" type="text" size="6" inputmode="text"
         autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-hint" required>
@@ -192,9 +193,11 @@
       stale: {title: ['這個連結已經過期', 'This check-in link has expired'], message: ['請改為輸入投影幕上的 6 碼，或重新掃描最新 QR。', 'Enter the 6-character code on the screen, or scan the latest QR again.'], allowManual: true},
       wrong: {title: ['QR 過期或簽到碼有誤', 'QR expired or wrong code'], message: ['請重新掃投影幕上的 QR，或在下方輸入 6 碼。', 'Scan the QR on the screen again, or enter the 6-character code below.'], allowManual: true},
       format: {title: ['簽到碼格式不對', 'Invalid code format'], message: ['簽到碼是 6 碼英數字，不分大小寫，不會有 0、O、1、I、L。', 'The code is 6 letters or digits, not case-sensitive, and never uses 0, O, 1, I, or L.'], allowManual: true},
-      locationPending: {title: ['正在確認教室位置…', 'Checking classroom location…'], message: ['請在瀏覽器提示時允許這次定位。座標會傳送到點名系統即時比對，只用於這次點名，不會保存精確座標。', 'Allow this location request when your browser asks. Coordinates are sent to the roll-call system for an immediate check, used only for this roll call, and not saved.']},
-      locationUnavailable: {title: ['無法取得定位', 'Couldn’t get your location'], message: ['請允許瀏覽器定位後再試一次；仍無法定位，請找老師協助。', 'Allow location in your browser and try again. If it still doesn’t work, ask your teacher for help.'], allowManual: true},
-      outsideClassroom: {title: ['定位不在教室範圍內', 'Location is outside the classroom area'], message: ['這次點名沒有成功。若室內定位不準，請找老師協助。', 'You have not been checked in. If indoor location is inaccurate, ask your teacher for help.'], allowManual: true},
+      // 定位簽到（PR #42、Issue #27，QA 第 G 件）：先講清楚再問權限；拿不到或不在範圍內就請他找老師，不自動重試。
+      locationRequired: {title: ['這一場會確認你是否在教室附近', 'This roll call checks that you’re near the classroom'], message: ['按下面的按鈕後，手機會問你是否允許使用位置。位置只用來比對，不會存下來。', 'Tap the button below and your phone will ask to use your location. It’s only compared, never saved.'], locationButton: true},
+      locationPending: {title: ['正在取得你的位置…', 'Getting your location…'], message: ['手機問你的時候，請選允許。', 'When your phone asks, choose Allow.']},
+      locationUnavailable: {title: ['拿不到你的位置', 'Couldn’t get your location'], message: ['可能是沒有允許使用位置，或手機的定位沒有開，這次沒有簽到。請舉手找老師，老師可以在名單上直接幫你標出席。', 'Location may not be allowed, or your phone’s location is off. You’re not checked in. Raise your hand: your teacher can mark you present from the roster.'], tone: 'alert'},
+      outsideClassroom: {title: ['你現在的位置不在教室附近', 'Your location isn’t near the classroom'], message: ['這次沒有簽到。如果你人在教室，請找老師，老師可以在名單上直接幫你標出席。', 'You’re not checked in. If you are in the classroom, talk to your teacher: they can mark you present from the roster.'], tone: 'alert'},
       duplicate: {title: ['你已經簽到了', 'Already checked in'], tone: 'good'},
       cancelled: {title: ['老師已將你這堂改為未到，請當面找老師。', 'Your teacher marked you absent for this class. Please talk to your teacher in person.'], tone: 'alert'},
       excused: {title: ['老師已為你登記請假', 'Your teacher marked you as excused'], message: ['若你已到課需要改為出席，請當面找老師。', 'If you are in class and need to be marked present, please talk to your teacher in person.']},
@@ -243,6 +246,7 @@
       const canSwitch = result.kind === 'unauthorized' && typeof result.switchUrl === 'string'
         && /^https?:\/\//.test(result.switchUrl);
       byId('switch').hidden = !canSwitch;
+      byId('location-go').hidden = !options.locationButton;
       if (canSwitch) byId('switch-link').href = result.switchUrl;
       byId('message').replaceChildren(...(parts.length
         ? [bi(parts.map(part => part[0]).join(' '), parts.map(part => part[1]).join(' '))] : []));
@@ -353,7 +357,16 @@
           showResult({kind: 'locationPending'});
           location = await currentLocation();
         }
-        await retryCheckIn(code, await requestCheckIn(code, location), location);
+        let result = await requestCheckIn(code, location);
+        if (result.kind === 'locationRequired' && !location) {
+          // 頁面打開之後老師才開了要位置的一場：這次送出就是學生按的，直接取位置再送一次。
+          requiresLocation = true;
+          byId('location-note').hidden = false;
+          showResult({kind: 'locationPending'});
+          location = await currentLocation();
+          result = await requestCheckIn(code, location);
+        }
+        await retryCheckIn(code, result, location);
       } catch (error) {
         showResult({kind: 'locationUnavailable'});
       } finally {
@@ -368,10 +381,20 @@
       requiresLocation = Boolean(result.requiresLocation || result.kind === 'locationRequired');
       byId('location-note').hidden = !requiresLocation;
       if (result.kind === 'locationRequired') {
-        showResult({kind: 'locationPending'});
-        currentLocation().then(location => requestCheckIn(result.code, location, result.sessionId)
-          .then(answer => retryCheckIn(result.code, answer, location, result.sessionId)))
-          .catch(() => showResult({kind: 'locationUnavailable'}));
+        // 掃 QR 進來、這一場要位置：先顯示說明與按鈕，學生按了才問權限（只問一次，失敗就請他找老師）。
+        showResult(result);
+        byId('location-go').addEventListener('click', async () => {
+          byId('location-go').hidden = true;
+          showResult({kind: 'locationPending'});
+          let location;
+          try {
+            location = await currentLocation();
+          } catch (error) {
+            showResult({kind: 'locationUnavailable'});
+            return;
+          }
+          retryCheckIn(result.code, await requestCheckIn(result.code, location, result.sessionId), location, result.sessionId);
+        });
       } else if (canRetry(result)) {
         showResult({kind: 'queued'});
         google.script.url.getLocation(location => retryCheckIn(location?.parameter?.k, result));
