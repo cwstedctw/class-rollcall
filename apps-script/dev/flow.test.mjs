@@ -1388,3 +1388,16 @@ test('第十輪（老師頁點名結束提示 #4）：點名結束區塊顯示�
   assert.match(teacher, /如需手動補登或取消出席，請展開下方名單。/);
   assert.match(teacher, /To mark or cancel attendance manually, expand the roster below\./);
 });
+
+test('學生頁：點名已結束時收到 closeTime，畫面顯示中英並列「結束時間 / Closed at」', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(5));
+  gas.setNow(session.closesAtMs);
+  const html = gas.as(mail('S0000001')).page({ s: session.id, k: session.code });
+  const result = pageResult(html);
+  assert.equal(result.kind, 'closed');
+  assert.equal(result.closeTime, '10:05:00');
+  assert.match(html, /result\.kind === 'closed' && result\.closeTime/);
+  assert.match(html, /結束時間/);
+  assert.match(html, /Closed at/);
+});
