@@ -160,13 +160,19 @@
               <input type="number" id="custom-duration" min="1" max="180" value="10">
             </label>
           </div>
-          <label><span class="label-text">QR 多久換一次 <span class="en" lang="en">QR refreshes every</span></span>
-            <select id="rotation">
-              <option value="0">不換 · Never</option>
-              <option value="20" selected>20 秒 · 20 sec</option>
-              <option value="60">60 秒 · 60 sec</option>
-            </select>
-          </label>
+          <div class="stack">
+            <label><span class="label-text">QR 多久換一次 <span class="en" lang="en">QR refreshes every</span></span>
+              <select id="rotation">
+                <option value="0">不換 · Never</option>
+                <option value="20" selected>20 秒 · 20 sec</option>
+                <option value="60">60 秒 · 60 sec</option>
+                <option value="custom">自訂 · Custom</option>
+              </select>
+            </label>
+            <label id="custom-rotation-label" hidden><span class="label-text">自訂秒數（5–3600） <span class="en" lang="en">Custom seconds (5–3600)</span></span>
+              <input type="number" id="custom-rotation" min="5" max="3600" value="20">
+            </label>
+          </div>
           <label><span class="label-text">幾分鐘後算遲到（0 表示不分） <span class="en" lang="en">Late after how many minutes (0 = no late)</span></span>
             <input type="number" id="late" min="0" value="0" required>
           </label>
@@ -335,13 +341,17 @@
     }
 
     const DURATION_PRESETS = [0, 5, 10, 15, 30, 60];
+    const ROTATION_PRESETS = [0, 20, 60];
     function showOptions(defaults) {
       const minutes = Number(defaults.durationMin) || 0;
       byId('duration').value = DURATION_PRESETS.includes(minutes) ? String(minutes) : 'custom';
       if (minutes > 0) byId('custom-duration').value = minutes;
-      byId('rotation').value = defaults.rotateSec;
+      const rotateSec = Number(defaults.rotateSec) || 0;
+      byId('rotation').value = ROTATION_PRESETS.includes(rotateSec) ? String(rotateSec) : 'custom';
+      if (rotateSec > 0) byId('custom-rotation').value = rotateSec;
       byId('late').value = defaults.lateAfterMin;
       toggleCustomDuration();
+      toggleCustomRotation();
     }
 
     function toggleCustomDuration() {
@@ -349,6 +359,13 @@
       byId('custom-label').hidden = !isCustom;
       byId('custom-duration').disabled = !isCustom;
       byId('custom-duration').required = isCustom;
+    }
+
+    function toggleCustomRotation() {
+      const isCustom = byId('rotation').value === 'custom';
+      byId('custom-rotation-label').hidden = !isCustom;
+      byId('custom-rotation').disabled = !isCustom;
+      byId('custom-rotation').required = isCustom;
     }
 
     // 開場與「重新開放點名」都用首頁表單目前的設定（規格 5.7 第 6 點）。
@@ -359,9 +376,14 @@
       if (duration === 'custom' && (byId('custom-duration').value.trim() === '' || !Number.isInteger(custom) || custom < 1 || custom > 180)) {
         throw new Error('自訂分鐘數請輸入 1 到 180。\nCustom minutes must be 1 to 180.');
       }
+      const rotation = byId('rotation').value;
+      const customRotation = Number(byId('custom-rotation').value);
+      if (rotation === 'custom' && (byId('custom-rotation').value.trim() === '' || !Number.isInteger(customRotation) || customRotation < 5 || customRotation > 3600)) {
+        throw new Error('自訂秒數請輸入 5 到 3600。\nCustom seconds must be 5 to 3600.');
+      }
       return {
         durationMin: duration === 'custom' ? custom : Number(duration),
-        rotateSec: Number(byId('rotation').value),
+        rotateSec: rotation === 'custom' ? customRotation : Number(rotation),
         lateAfterMin: Number(byId('late').value)
       };
     }
@@ -635,6 +657,7 @@
       await loadHome();
     }));
     byId('duration').addEventListener('change', toggleCustomDuration);
+    byId('rotation').addEventListener('change', toggleCustomRotation);
     byId('start-form').addEventListener('submit', event => {
       event.preventDefault();
       action(async () => {

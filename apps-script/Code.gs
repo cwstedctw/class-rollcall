@@ -657,8 +657,8 @@ function options_(opts) {
   if (!Number.isInteger(durationMin) || durationMin < 0 || durationMin > 180) {
     throw new Error(bi_('開放時間請選「不限」或輸入 1 到 180 分鐘。', 'Choose “No limit” or enter 1 to 180 minutes.'));
   }
-  if (![0, 20, 60].includes(rotateSec)) {
-    throw new Error(bi_('請選擇 QR 的輪換秒數。', 'Choose how often the QR refreshes.'));
+  if (!Number.isInteger(rotateSec) || (rotateSec !== 0 && (rotateSec < 5 || rotateSec > 3600))) {
+    throw new Error(bi_('QR 輪換秒數請選「不換」或輸入 5 到 3600 秒。', 'Choose “Never” or enter 5 to 3600 seconds.'));
   }
   if (!Number.isSafeInteger(lateAfterMin) || lateAfterMin < 0) {
     throw new Error(bi_('遲到分鐘數請輸入非負整數。', 'Late-after minutes must be 0 or a positive whole number.'));

@@ -1423,3 +1423,11 @@ test('QA（PR #16）：簽到碼更新倒數字有變才重寫，不是每 250 �
   const teacher = gas.as(TEACHER).page({});
   assert.match(teacher, /if \(codeRefresh\.textContent !== zh \+ ' ' \+ en\) setBi\(codeRefresh, zh, en\);/);
 });
+
+test('QR 多久換一次自訂秒數：45 秒可開場，4 秒與 3601 秒被擋', () => {
+  const { gas, bookId } = fresh();
+  const s = start(gas, bookId, { rotateSec: 45, lateAfterMin: 0 });
+  assert.equal(s.rotateSec, 45);
+  assert.throws(() => start(gas, bookId, { rotateSec: 4, lateAfterMin: 0 }));
+  assert.throws(() => start(gas, bookId, { rotateSec: 3601, lateAfterMin: 0 }));
+});
