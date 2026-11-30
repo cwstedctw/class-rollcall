@@ -986,7 +986,8 @@ function recordStudentCheckin_(session, email, sid, source) {
   const student = roster.find(person => person.sid === sid);
   if (!student && isTeacher_(email)) return studentResult_('teacherTest');
 
-  const sheet = sessionLogBook_(session).getSheetByName('簽到');
+  const book = sessionLogBook_(session);
+  const sheet = book.getSheetByName('簽到');
   // Check the authoritative state after resolving the roster and opening the log.
   staleProps_();
   const fresh = readSession_(session.id);
@@ -1000,8 +1001,13 @@ function recordStudentCheckin_(session, email, sid, source) {
     return studentResult_('notInRoster');
   }
   if (!rememberFirstCheckin_(key, checkedAt)) return studentResult_('cancelled');
+
+  const checkins = readCheckins_(fresh, book);
+  const present = presentSet_(checkins);
+  const presentCount = summary_(roster, present).present;
+
   return studentResult_('success', Object.assign(details, {
-    time: taipeiTime_(checkedAt), sid, name: student.name, status,
+    time: taipeiTime_(checkedAt), sid, name: student.name, status, presentCount,
   }));
 }
 

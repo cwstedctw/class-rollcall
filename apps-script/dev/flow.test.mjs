@@ -1380,3 +1380,23 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+
+test('Issue #32：學生簽到成功後，回傳與畫面應包含目前全班已簽到人數（中英文並列）', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId);
+
+  // 第一位學生簽到
+  const r1 = scan(gas, 'S0000001', session);
+  assert.equal(r1.kind, 'success');
+  assert.equal(r1.presentCount, 1, '第一位學生簽到成功後，回傳資料應包含 presentCount 為 1');
+
+  // 第二位學生簽到
+  const r2 = scan(gas, 'S0000002', session);
+  assert.equal(r2.kind, 'success');
+  assert.equal(r2.presentCount, 2, '第二位學生簽到成功後，回傳資料應包含 presentCount 為 2');
+
+  // 學生端網頁應包含已簽到人數的中英文標籤
+  const html = gas.as(mail('S0000001')).page({ s: session.id, k: session.code });
+  assert.ok(html.includes('已簽到人數'), '學生頁面上應包含「已簽到人數」文字');
+});

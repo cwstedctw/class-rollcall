@@ -210,6 +210,9 @@
         const status = String(result.status);
         fields.push(detail(['狀態', 'Status'], statusLabels[status] ? status + ' ' + statusLabels[status] : status));
       }
+      if (verified && typeof result.presentCount === 'number') {
+        fields.push(detail(['目前全班已簽到人數', 'Checked-in count'], String(result.presentCount)));
+      }
       details.replaceChildren(...fields);
       details.hidden = !fields.length;
     }
