@@ -127,6 +127,7 @@
     label.check { display: flex; align-items: flex-start; gap: .5rem; }
     label.check input { width: auto; margin-top: .3rem; }
     a { color: var(--accent); }
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
     .roster-entry {
       display: flex;
       justify-content: space-between;
@@ -149,6 +150,10 @@
     dialog::backdrop { background: #112420ad; }
     @media (max-width: 40rem) {
       .columns { grid-template-columns: 1fr; }
+    }
+    /* 很窄的螢幕（約 320 寬）：四顆狀態按鈕排成兩列兩顆，英文才不會擠出去。 */
+    @media (max-width: 22rem) {
+      .mark-group { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
   </style>
 </head>
@@ -216,10 +221,10 @@
           <label class="check"><input type="checkbox" id="location-check">
             <span class="label-text">確認學生在教室附近（用手機位置） <span class="en" lang="en">Check that students are near the classroom (phone location)</span></span></label>
           <label id="location-radius-label" hidden><span class="label-text">範圍半徑（公尺，50–500） <span class="en" lang="en">Radius (metres, 50–500)</span></span>
-            <input type="number" id="location-radius" min="50" max="500" step="10" value="100">
+            <input type="number" id="location-radius" min="50" max="500" step="1" value="100" disabled>
           </label>
           <p id="location-help" class="notice" hidden>按「開始點名」時，會用這台裝置現在的位置當教室中心，只用在這一場。學生簽到時要允許使用位置，位置只用來比對、不會存下來。拿不到這台裝置的位置，這一場就不會開始。
-            <span class="en" lang="en">When you press Start, this device’s current location becomes the classroom center for this roll call only. Students must allow location when checking in; it is only compared, never saved. If this device can’t get a location, the roll call won’t start.</span></p>
+            <span class="en" lang="en">When you press Start, this device’s current location becomes the classroom centre for this roll call only. Students must allow location when checking in; it is only compared, never saved. If this device can’t get a location, the roll call won’t start.</span></p>
         </div>
         <div><button type="submit" class="primary" id="start">開始點名 <span class="en" lang="en">Start roll call</span></button></div>
       </form>
@@ -278,8 +283,8 @@
         <p id="closed-time"></p>
         <p id="closed-attendance"></p>
         <p id="write-result" role="status"></p>
-        <p id="closed-roster-hint">如需手動補登或取消出席，請展開下方名單。
-          <span class="en" lang="en">To mark or cancel attendance manually, expand the roster below.</span></p>
+        <p id="closed-roster-hint">要改某位同學的出席、遲到、缺席或請假，按「看名單」。
+          <span class="en" lang="en">To mark a student present, late, absent, or excused, press “View roster”.</span></p>
         <p id="write-error" class="problem" role="alert" hidden></p>
       </div>
       <div class="actions">
@@ -459,6 +464,22 @@
       byId('custom-rotation').required = isCustom;
     }
 
+    // 位置選項的半徑欄跟著勾選走（QA 第 H 輪）：沒勾時停用、不必填，藏起來的欄位不會讓瀏覽器的表單檢查擋住開始點名。
+    function syncLocationOption() {
+      const on = byId('location-check').checked;
+      byId('location-radius-label').hidden = !on;
+      byId('location-help').hidden = !on;
+      byId('location-radius').disabled = !on;
+      byId('location-radius').required = on;
+    }
+
+    // 回到課程、準備開新的一場時，位置選項回到預設（不勾、半徑 100）。同一場「重新開放」沿用那一場存的設定，不受影響。
+    function resetLocationOption() {
+      byId('location-check').checked = false;
+      byId('location-radius').value = '100';
+      syncLocationOption();
+    }
+
     // 老師勾了「確認學生在教室附近」：開場前取這台裝置現在的位置（QA 第 G 件）。
     // 拿不到就不開，講清楚原因與怎麼不檢查位置就開，不會靜靜開成「有檢查但沒有基準」。
     const NO_TEACHER_LOCATION = '這台裝置拿不到位置，這一場沒有開始。要不檢查位置就開，請取消勾選「確認學生在教室附近」再按開始點名。'
@@ -498,6 +519,13 @@
       };
     }
 
+    // Issue #56：點名紀錄的試算表連結（還沒建立紀錄表就不出現）。
+    function showLogLink(url) {
+      const logUrl = typeof url === 'string' && url.startsWith('https://docs.google.com/') ? url : '';
+      byId('log-row').hidden = !logUrl;
+      if (logUrl) byId('log-link').href = logUrl;
+    }
+
     async function loadHome(selectedId) {
       notice('boot-status', ['載入課程中…', 'Loading courses…']);
       byId('reload').hidden = true;
@@ -532,9 +560,7 @@
       setBi(byId('clear-tests'), '清掉測試用成績簿的 ' + testCount + ' 場（點名紀錄表不會動）',
         'Clear ' + testCount + ' test-gradebook session' + (testCount === 1 ? '' : 's') + ' (roll-call log stays)');
       // Issue #56：點名紀錄的試算表連結（還沒建立紀錄表就不出現）。
-      const logUrl = typeof data.logUrl === 'string' && data.logUrl.startsWith('https://docs.google.com/') ? data.logUrl : '';
-      byId('log-row').hidden = !logUrl;
-      if (logUrl) byId('log-link').href = logUrl;
+      showLogLink(data.logUrl);
       byId('setup-panel').hidden = false;
       if (data.needsGradeFolder || data.folderError || !data.courses.length) byId('setup-panel').open = true;
       notice('folder-hint', data.folderError || (data.needsGradeFolder
@@ -670,6 +696,7 @@
         byId('roster-error').hidden = true;
         rosterEntries = [];
         rosterFilter = 'all';
+        resetRosterFilters();
         rosterQuery = '';
         byId('roster-search').value = '';
         byId('roster-summary').replaceChildren();
@@ -857,6 +884,17 @@
     // 就記下「等這次回來再抓一次」，不作廢進行中的那一份——不然回應比輪詢慢的時候，畫面會一直停在舊的。
     // 抓失敗記下 rosterStale：場次開著時下一輪輪詢再試；已結束（沒有輪詢）就由 scheduleRosterRetry 自己再試。
     // 重畫之後，鍵盤焦點回到原本那一位同學的同一顆按鈕。
+    // 關掉名單時四顆篩選按鈕回到初始（不帶人數、選「全部」），下一次打開不會閃一下上一場的數字（QA 第 H 輪）。
+    function resetRosterFilters() {
+      const labels = {all: ['全部', 'All'], present: ['已到', 'Present'], excused: ['請假', 'Excused'], absent: ['未到', 'Absent']};
+      document.querySelectorAll('[data-roster-filter]').forEach(button => {
+        const filter = button.dataset.rosterFilter;
+        setBi(button, ...labels[filter]);
+        button.classList.toggle('primary', filter === 'all');
+        button.setAttribute('aria-pressed', String(filter === 'all'));
+      });
+    }
+
     function loadRoster() {
       if (rosterLoading) {
         rosterAgain = true;
@@ -938,7 +976,8 @@
         const controls = document.createElement('div');
         controls.className = 'mark-group';
         controls.setAttribute('role', 'group');
-        controls.setAttribute('aria-label', entry.name + ' 出缺勤 Attendance for ' + entry.name);
+        const who = entry.name || entry.sid;   // 姓名空白時用學號
+        controls.setAttribute('aria-label', who + ' 出缺勤 Attendance for ' + who);
         MARK_CHOICES.forEach(([labelZh, labelEn]) => {
           const button = document.createElement('button');
           setBi(button, labelZh, labelEn);
@@ -947,12 +986,15 @@
           button.setAttribute('data-choice', labelZh);
           const current = entry.state === labelZh;
           button.setAttribute('aria-pressed', String(current));
-          button.addEventListener('click', () => {
+          button.addEventListener('click', async () => {
             if (current) return;
-            action(async () => {
+            await action(async () => {
               showSession(await rpc('teacherMark', active.id, entry.sid, labelZh));
               if (rosterVisible) await loadRoster();
             });
+            // 動作進行中全頁按鈕會停用、被按的那顆會失去焦點（QA 第 H 輪）：結束後把焦點放回同一位的同一顆。
+            const again = byId('roster-groups').querySelector('button[data-sid="' + entry.sid + '"][data-choice="' + labelZh + '"]');
+            if (again) again.focus();
           });
           controls.append(button);
         });
@@ -974,11 +1016,7 @@
       });
     });
     byId('reload').addEventListener('click', () => action(() => loadHome()));
-    byId('location-check').addEventListener('change', () => {
-      const on = byId('location-check').checked;
-      byId('location-radius-label').hidden = !on;
-      byId('location-help').hidden = !on;
-    });
+    byId('location-check').addEventListener('change', syncLocationOption);
     byId('clear-tests').addEventListener('click', () => action(async () => {
       await rpc('clearTestSessions');
       await loadHome();
@@ -1038,7 +1076,8 @@
       });
     });
     byId('setup').addEventListener('click', () => action(async () => {
-      await rpc('setup');
+      const created = await rpc('setup');
+      showLogLink(created.logUrl);
       notice('setup-status', ['點名紀錄表已就緒。', 'Roll-call log is ready.']);
     }));
     byId('demo').addEventListener('click', () => action(async () => {
@@ -1048,6 +1087,7 @@
     }));
     byId('back').addEventListener('click', () => action(async () => {
       active = null;
+      resetLocationOption();
       setRosterVisible(false);
       byId('session').hidden = true;
       byId('back').hidden = true;

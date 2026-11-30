@@ -1387,8 +1387,9 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
 test('第十輪（老師頁點名結束提示 #4）：點名結束區塊顯示手動補登與名單調整提示', () => {
   const { gas } = fresh();
   const teacher = gas.as(TEACHER).page({});
-  assert.match(teacher, /如需手動補登或取消出席，請展開下方名單。/);
-  assert.match(teacher, /To mark or cancel attendance manually, expand the roster below\./);
+  // QA 第 H 輪：跟上四種狀態，並用實際的按鈕名稱「看名單」。
+  assert.match(teacher, /要改某位同學的出席、遲到、缺席或請假，按「看名單」。/);
+  assert.match(teacher, /To mark a student present, late, absent, or excused, press “View roster”\./);
 });
 
 test('學生頁：點名已結束時收到 closeTime，畫面顯示中英並列「結束時間 / Closed at」', () => {
@@ -2194,6 +2195,7 @@ test('QA（PR #23＋#57）：老師頁名單——每列四顆按鈕中英並列
     document: { createElement: el }, element: (tag, text) => Object.assign(el(tag), { textContent: text }),
     bi: (zh, en) => zh + ' ' + en, setBi: (node, zh, en) => { node.textContent = zh + ' ' + en; },
     statusText: (s) => s, action: (task) => { calls.push('action'); }, rpc: () => {}, active: { id: 'x' },
+    byId: () => ({ querySelector: () => null }),   // QA 第 H 輪：按完會把焦點放回同一顆按鈕
   };
   vm.runInNewContext(source + '\nthis.rosterGroup = rosterGroup;', sandbox);
   sandbox.rosterGroup(['請假', 'Excused'], [{ sid: 'S1', name: '甲', state: '請假', status: '老師請假', time: '10:00:00' }]);
@@ -2840,8 +2842,13 @@ test('過期 QR 後改用手動碼：位置檢查啟用時學生頁仍要求取�
   const result = pageResult(staleQrPage);
 
   assert.equal(result.kind, 'wrong', '舊 QR 顯示過期，讓學生改輸入投影幕上的新碼');
-  assert.equal(result.requiresLocation, true,
-    '即使舊 QR 無效，手動輸入新碼之前也要先取得位置');
+  // QA 第 H 輪：頁面不再預先要位置；改輸入新碼送出時，後端比對到這一場要位置，才回 locationRequired（帶著場次與碼）。
+  assert.equal(result.requiresLocation, undefined);
+  const fresher = tick(gas, session);
+  const manual = gas.as(mail('S0000001')).call('checkInByCode', fresher.code);
+  assert.equal(manual.kind, 'locationRequired', '手動輸入新碼之後仍要先取得位置');
+  assert.equal(manual.sessionId, session.id);
+  assert.equal(manual.code, fresher.code);
 });
 
 // ───────── QA 第 G 件：定位簽到（PR #42、Issue #27）收成「預設關閉、跟著每一場」 ─────────
@@ -2896,7 +2903,7 @@ test('QA G1：預設關閉——老師沒勾就跟沒有這個功能一樣：不
   assert.equal(qr.kind, 'success');
   assert.equal(qr.requiresLocation, undefined);
   const sim = studentSim(gas, 'S0000002', {}, at(25, 121));
-  assert.equal(sim.el('location-note').hidden, true, '說明不出現');
+  assert.equal(sim.el('location-go').hidden, true, '說明卡與按鈕不出現');
   sim.el('code').value = tick(gas, session).code;
   sim.el('code').listeners.input({});
   await new Promise((resolve) => setTimeout(resolve, 400));
@@ -2984,16 +2991,18 @@ test('QA G5：跟其他功能一起——自動送出先拿位置、格式錯誤
   const { gas, bookId } = fresh();
   const session = gas.as(TEACHER).call('startSession', bookId, { durationMin: 30, rotateSec: 0, lateAfterMin: 1 }, FENCE);
 
-  // #18：手動輸入滿 6 碼自動送出，要先拿到位置再送
+  // #18：手動輸入滿 6 碼自動送出——QA 第 H 輪起先不帶位置送，後端說要位置才出說明卡，按了按鈕才取位置再送
   const sim = studentSim(gas, 'S0000001', {}, at(25, 121));
-  assert.equal(sim.el('location-note').hidden, false, '這一場有檢查：輸入框上方有說明');
   sim.el('code').value = session.code;
   sim.el('code').listeners.input({});
   await new Promise((resolve) => setTimeout(resolve, 400));
   await tickle(10);
+  assert.match(sim.el('heading').text, /這一場會確認你是否在教室附近/);
+  sim.el('location-go').listeners.click();
+  await tickle(10);
   const order = sim.events.map((e) => e[0] === 'geo' ? 'geo' : e[1]);
-  assert.deepEqual(order, ['geo', 'checkInByCode'], '先拿位置再送');
-  assert.equal(JSON.stringify(sim.rpcs()[0][2][1]), JSON.stringify({ latitude: 25, longitude: 121 }), '送出的是剛拿到的位置');
+  assert.deepEqual(order, ['checkInByCode', 'geo', 'checkInForSessionByLocation'], '先送碼、要位置才取、再送');
+  assert.equal(JSON.stringify(sim.rpcs()[1][2][2]), JSON.stringify({ latitude: 25, longitude: 121 }), '送出的是剛拿到的位置');
 
   // #41：格式錯誤照舊回 format，不因為位置檢查變成別的
   assert.equal(gas.as(mail('S0000002')).call('checkInByCode', '12', { latitude: 25, longitude: 121 }).kind, 'format');
@@ -3018,3 +3027,212 @@ test('QA G5：跟其他功能一起——自動送出先拿位置、格式錯誤
   assert.equal(late.time, taipeiTime(session.openedAtMs + 59_000));
 });
 function taipeiTime(ms) { return new Date(ms + 8 * 3600_000).toISOString().slice(11, 19); }
+
+// ───────── QA 第 H 輪（全員複驗：立霧、秀姑巒、木瓜溪） ─────────
+
+const fullWidth = (text) => [...text].map((ch) => /[0-9A-Za-z]/.test(ch) ? String.fromCharCode(ch.charCodeAt(0) + 0xFEE0) : ch).join('');
+
+test('QA H1-a：兩場同開、只有一場勾位置——另一場的碼不帶位置、不問權限就簽得進去', async () => {
+  const { gas, bookId } = fresh();
+  const demo = gas.as(TEACHER).call('createDemoBook');
+  gas.as(TEACHER).call('startSession', demo.id, timed(10), FENCE);       // 另一門課勾了位置
+  const plain = gas.as(TEACHER).call('startSession', bookId, timed(10));  // 這門課沒勾
+  const sim = studentSim(gas, 'S0000001', {}, (ok, fail) => fail({ code: 1 }));
+  sim.el('code').value = plain.code;
+  sim.el('code').listeners.input({});
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  await tickle(10);
+  assert.equal(sim.geos().length, 0, '不問位置權限');
+  assert.equal(sim.rpcs().length, 1);
+  assert.equal(sim.rpcs()[0][2][1], undefined, '不帶位置');
+  assert.match(sim.el('heading').text, /簽到成功/);
+  assert.equal(stateOf(gas, plain, 'S0000001').state, '出席');
+});
+
+test('QA H1-b：勾了位置的那一場，格式錯誤與已簽到／請假的人手動重送，看到原本的結果、不問位置', async () => {
+  const { gas, bookId } = fresh();
+  const session = gas.as(TEACHER).call('startSession', bookId, timed(10), FENCE);
+  gas.as(mail('S0000001')).call('checkInByCode', session.code, { latitude: 25, longitude: 121 });
+  mark(gas, session, 'S0000002', '請假');
+  for (const [sid, code, want] of [['S0000003', '12', /簽到碼格式不對/], ['S0000001', session.code, /你已經簽到了/],
+    ['S0000002', session.code, /老師已為你登記請假/]]) {
+    const sim = studentSim(gas, sid, {}, (ok, fail) => fail({ code: 1 }));
+    sim.el('code').value = code;
+    sim.el('manual').listeners.submit({ preventDefault() {} });
+    await tickle(10);
+    assert.equal(sim.geos().length, 0, `${sid}：不問位置`);
+    assert.match(sim.el('heading').text, want, `${sid}：看到原本的結果`);
+  }
+});
+
+test('QA H1-c：初次遇到忙線、重試後才回 locationRequired——按「確認位置並簽到」真的會取位置並送出', async () => {
+  const { gas, bookId } = fresh();
+  const session = gas.as(TEACHER).call('startSession', bookId, timed(10), FENCE);
+  // 第一次 QR 請求在後端出錯（模擬忙線），頁面用網址上的碼重試
+  const original = gas.ctx.recordStudentCheckin_;
+  gas.ctx.recordStudentCheckin_ = () => { throw new Error('忙線'); };
+  const html = gas.as(mail('S0000001')).page({ s: session.id, k: session.code });
+  gas.ctx.recordStudentCheckin_ = original;
+  assert.equal(pageResult(html).kind, 'error');
+  const sim = studentSim(gas, 'S0000001', { s: session.id, k: session.code }, at(25, 121));
+  // studentSim 會重讀一次頁面；這裡要的是「初次結果是 error」的頁面，直接換掉初始結果再跑
+  void sim;
+  const sim2 = studentSimFromHtml(gas, 'S0000001', html, at(25, 121), { k: session.code });
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  await tickle(10);
+  assert.match(sim2.el('heading').text, /這一場會確認你是否在教室附近/, '重試後進到說明卡');
+  assert.equal(sim2.el('location-go').hidden, false);
+  assert.equal(sim2.geos().length, 0);
+  sim2.el('location-go').listeners.click();
+  await tickle(10);
+  assert.equal(sim2.geos().length, 1, '按了才問位置');
+  assert.match(sim2.el('heading').text, /簽到成功/);
+  assert.equal(stateOf(gas, session, 'S0000001').state, '出席');
+});
+
+test('QA H1-d：老師開場前就開著手動頁，之後開了要位置的一場——送出後先看到說明卡，不直接跳權限詢問；拿不到位置還能回去輸入碼', async () => {
+  const { gas, bookId } = fresh();
+  const sim = studentSim(gas, 'S0000001', {}, (ok, fail) => fail({ code: 1 }));   // 頁面先開著
+  const session = gas.as(TEACHER).call('startSession', bookId, timed(10), FENCE);
+  sim.el('code').value = session.code;
+  sim.el('manual').listeners.submit({ preventDefault() {} });
+  await tickle(10);
+  assert.equal(sim.geos().length, 0, '還沒問權限');
+  assert.match(sim.el('heading').text, /這一場會確認你是否在教室附近/);
+  assert.match(sim.el('message').text, /位置只用來比對，不會存下來/);
+  assert.equal(sim.el('location-go').hidden, false);
+  sim.el('location-go').listeners.click();
+  await tickle(10);
+  assert.equal(sim.geos().length, 1);
+  assert.match(sim.el('heading').text, /拿不到你的位置/);
+  assert.equal(sim.el('manual').hidden, false, '輸入框還在，可以回去重新輸入碼');
+});
+
+test('QA H2：老師頁位置選項——沒勾時半徑欄停用、step 1；回到課程時勾選清掉、半徑回預設', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /<input type="number" id="location-radius" min="50" max="500" step="1" value="100" disabled>/);
+  const source = ['syncLocationOption', 'resetLocationOption'].map((name) => {
+    const m = teacher.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n    \\}`));
+    assert.ok(m, `老師頁少了 ${name}`);
+    return m[0];
+  }).join('\n');
+  const els = {};
+  const byId = (id) => (els[id] ??= { id, checked: false, hidden: true, disabled: true, required: false, value: '100' });
+  const g = { byId };
+  vm.runInNewContext(source + '\nthis.sync = syncLocationOption; this.reset = resetLocationOption;', g);
+  byId('location-check').checked = true; g.sync();
+  assert.equal(byId('location-radius').disabled, false);
+  assert.equal(byId('location-radius').required, true);
+  byId('location-radius').value = '75';
+  byId('location-check').checked = false; g.sync();
+  assert.equal(byId('location-radius').disabled, true, '取消勾選後停用，瀏覽器的表單檢查不會擋住開始點名');
+  assert.equal(byId('location-radius').required, false);
+  byId('location-check').checked = true; g.sync();
+  g.reset();
+  assert.equal(byId('location-check').checked, false, '回到課程時勾選清掉');
+  assert.equal(byId('location-radius').value, '100');
+  assert.equal(byId('location-radius').disabled, true);
+  assert.equal(byId('location-radius-label').hidden, true);
+  assert.match(teacher, /byId\('back'\)\.addEventListener\('click', \(\) => action\(async \(\) => \{[\s\S]{0,200}resetLocationOption\(\);/);
+  // 後端收 50–500 的任何整數（75 可以）
+  const { gas: g2, bookId } = fresh();
+  assert.deepEqual(g2.as(TEACHER).call('startSession', bookId, timed(10), { latitude: 25, longitude: 121, radiusMeters: 75 }).locationCheck, { radiusMeters: 75 });
+});
+
+test('QA H3：簽到碼接受全形英數（全形、全形夾半形、全形小寫）；不在字母表的字照舊是格式錯誤', async () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId);
+  const code = session.code;
+  assert.equal(gas.as(mail('S0000001')).call('checkInByCode', fullWidth(code)).kind, 'success');
+  assert.equal(gas.as(mail('S0000002')).call('checkInByCode', fullWidth(code.slice(0, 3)) + code.slice(3)).kind, 'success');
+  assert.equal(gas.as(mail('S0000003')).call('checkInByCode', fullWidth(code.toLowerCase())).kind, 'success');
+  assert.equal(gas.as(mail('S0000004')).call('checkInByCode', fullWidth('OOOOOO')).kind, 'format');
+  assert.equal(gas.as(mail('S0000004')).call('checkInByCode', '＃＃＃＃＃＃').kind, 'format');
+  // 學生頁：打全形滿 6 字也會自動送出，送出去的是半形
+  const sim = studentSim(gas, 'S0000005', {});
+  sim.el('code').value = fullWidth(code);
+  sim.el('code').listeners.input({});
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  await tickle(10);
+  assert.equal(sim.rpcs()[0]?.[2][0], code, '送出的是半形大寫');
+});
+
+test('QA H4：用鍵盤按名單的狀態按鈕，動作結束後焦點回到同一位同學的同一顆按鈕', async () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId);
+  const teacher = gas.as(TEACHER).page({});
+  const source = teacher.match(/function rosterGroup\([\s\S]*?\n    \}/)[0];
+  const made = [];
+  const el = (tag) => { const node = { tag, children: [], attrs: {}, listeners: {}, textContent: '', className: '',
+    append(...items) { this.children.push(...items); }, setAttribute(k, v) { this.attrs[k] = v; },
+    addEventListener(name, fn) { this.listeners[name] = fn; } }; made.push(node); return node; };
+  let focused = null;
+  const target = { focus() { focused = 'S0000002/缺席'; } };
+  const g = {
+    document: { createElement: el }, element: (tag, text) => Object.assign(el(tag), { textContent: text }),
+    bi: (zh, en) => zh + ' ' + en, setBi() {}, statusText: (s) => s, active: { id: session.id },
+    rpc: async () => ({}), showSession() {}, rosterVisible: true, loadRoster: async () => {},
+    action: async (task) => { await task(); },
+    byId: () => ({ querySelector: (sel) => sel === 'button[data-sid="S0000002"][data-choice="缺席"]' ? target : null }),
+  };
+  vm.runInNewContext(source + '\nthis.rosterGroup = rosterGroup;', g);
+  g.rosterGroup(['未到', 'Absent'], [{ sid: 'S0000002', name: '', state: '' }]);
+  const absent = made.find((node) => node.tag === 'button' && node.attrs['data-choice'] === '缺席');
+  await absent.listeners.click();
+  await tickle();
+  assert.equal(focused, 'S0000002/缺席');
+  const group = made.find((node) => node.className === 'mark-group');
+  assert.match(group.attrs['aria-label'], /S0000002/, '姓名空白時 aria-label 用學號（H6）');
+});
+
+test('QA H5：建立點名紀錄表成功後，連結馬上出現；關掉名單時四顆篩選按鈕重設回初始', () => {
+  const { gas } = fresh();
+  const result = gas.as(TEACHER).call('setup');
+  assert.equal(result.logUrl, `https://docs.google.com/spreadsheets/d/${result.id}/edit`, 'setup 回傳紀錄表連結');
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /const created = await rpc\('setup'\);\s*showLogLink\(created\.logUrl\);/);
+  const m = teacher.match(/function resetRosterFilters\([\s\S]*?\n    \}/);
+  assert.ok(m, '老師頁有重設篩選按鈕的函式');
+  const buttons = ['all', 'present', 'excused', 'absent'].map((f) => ({ dataset: { rosterFilter: f }, attrs: {}, primary: f === 'absent',
+    classList: { toggle(name, on) { if (name === 'primary') this.owner.primary = on; } }, setAttribute(k, v) { this.attrs[k] = v; }, text: '舊的（9）' }));
+  buttons.forEach((b) => { b.classList.owner = b; });
+  const g = { document: { querySelectorAll: () => buttons }, setBi: (b, zh, en) => { b.text = zh + ' ' + en; } };
+  vm.runInNewContext(m[0] + '\nthis.reset = resetRosterFilters;', g);
+  g.reset();
+  assert.deepEqual(buttons.map((b) => [b.primary, b.attrs['aria-pressed'], b.text]), [
+    [true, 'true', '全部 All'], [false, 'false', '已到 Present'], [false, 'false', '請假 Excused'], [false, 'false', '未到 Absent']]);
+  assert.match(teacher, /if \(!visible\) \{[\s\S]{0,200}resetRosterFilters\(\);/);
+});
+
+function studentSimFromHtml(gas, sid, html, geo, urlParams) {
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const events = [];
+  const textOf = (node) => (node == null ? '' : typeof node === 'string' ? node
+    : (node.textContent || '') + (node.parts || node.children || []).map(textOf).join(''));
+  const elements = {};
+  const el = (id) => (elements[id] ??= {
+    id, value: '', hidden: true, dataset: {}, listeners: {}, children: [], readOnly: false, disabled: false,
+    addEventListener(name, fn) { this.listeners[name] = fn; }, remove() {}, select() {},
+    replaceChildren(...items) { this.children = items; },
+    requestSubmit() { this.listeners.submit({ preventDefault() {} }); },
+    get text() { return this.children.map(textOf).join(' '); },
+  });
+  const runner = (ok) => new Proxy({}, { get: (_, name) => (...args) => {
+    events.push(['rpc', name, args]);
+    setTimeout(() => ok(gas.as(mail(sid)).call(name, ...args)), 0);
+  } });
+  const sandbox = {
+    document: { getElementById: el,
+      createElement: (tag) => ({ tag, textContent: '', parts: [], append(...items) { this.parts.push(...items); } }),
+      createDocumentFragment: () => ({ parts: [], append(...items) { this.parts.push(...items); } }) },
+    navigator: { userAgent: 'Mozilla/5.0', geolocation: geo && { getCurrentPosition(ok, fail) { events.push(['geo']); setTimeout(() => geo(ok, fail), 0); } } },
+    setTimeout, clearTimeout, Math: Object.assign(Object.create(Math), { random: () => 0 }), Promise,
+    google: { script: { run: { withSuccessHandler: (ok) => ({ withFailureHandler: () => runner(ok) }) },
+      url: { getLocation(fn) { setTimeout(() => fn({ parameter: urlParams }), 0); } } } },
+  };
+  vm.createContext(sandbox);
+  el('initial-result').value = JSON.stringify(pageResult(html));
+  vm.runInContext(script, sandbox);
+  return { el, events, rpcs: () => events.filter((e) => e[0] === 'rpc'), geos: () => events.filter((e) => e[0] === 'geo') };
+}
