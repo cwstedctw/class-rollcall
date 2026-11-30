@@ -209,6 +209,19 @@
             <input type="number" id="late" min="0" value="0" required>
           </label>
         </div>
+        <section class="card stack" aria-labelledby="location-title">
+          <h3 id="location-title">教室位置檢查 <span class="en" lang="en">Classroom location check</span></h3>
+          <p class="notice">設定後，學生簽到時需允許一次定位，並位於教室範圍內。老師設定的教室中心會保存在點名系統設定中，可隨時關閉移除；學生的座標會傳送到點名系統即時比對，不會保存。
+            <span class="en" lang="en">When enabled, students must allow one location check and be within the classroom area. The classroom center is saved in roll-call settings and can be removed at any time; student coordinates are sent to the roll-call system for an immediate check and are not saved.</span></p>
+          <label><span class="label-text">教室範圍半徑（公尺，10–1000） <span class="en" lang="en">Classroom radius (metres, 10–1000)</span></span>
+            <input type="number" id="location-radius" min="10" max="1000" step="1" value="100">
+          </label>
+          <p id="location-status" class="notice" role="status">位置檢查未啟用。 · Location check is off.</p>
+          <div class="actions">
+            <button type="button" id="set-location">用老師目前位置設定教室中心 <span class="en" lang="en">Set classroom center from teacher’s location</span></button>
+            <button type="button" id="clear-location" hidden>關閉位置檢查 <span class="en" lang="en">Turn off location check</span></button>
+          </div>
+        </section>
         <div><button type="submit" class="primary" id="start">開始點名 <span class="en" lang="en">Start roll call</span></button></div>
       </form>
 
@@ -490,6 +503,13 @@
       const preferredExists = data.courses.some(course => course.id === preferred);
       select.value = preferredExists ? preferred : (data.courses.length === 1 ? data.courses[0].id : '');
       showOptions(data.defaults);
+      const classroomLocation = data.classroomLocation || { enabled: false, radiusMeters: 100 };
+      byId('location-radius').value = classroomLocation.radiusMeters || 100;
+      byId('clear-location').hidden = !classroomLocation.enabled;
+      notice('location-status', classroomLocation.enabled
+        ? ['已啟用，範圍半徑 ' + classroomLocation.radiusMeters + ' 公尺。學生定位不會保存。',
+          'On, with a radius of ' + classroomLocation.radiusMeters + ' metres. Student coordinates are not saved.']
+        : ['位置檢查未啟用。', 'Location check is off.']);
       byId('start-form').hidden = !data.courses.length;
       listSessions('open-sessions', data.openSessions);
       listSessions('closed-sessions', data.closedSessions);
@@ -936,6 +956,25 @@
       });
     });
     byId('reload').addEventListener('click', () => action(() => loadHome()));
+    byId('set-location').addEventListener('click', () => action(async () => {
+      if (!navigator.geolocation) throw new Error('此瀏覽器不支援定位。\nThis browser does not support location.');
+      const radius = Number(byId('location-radius').value);
+      if (!Number.isInteger(radius) || radius < 10 || radius > 1000) {
+        throw new Error('範圍請設定為 10 到 1000 公尺。\nSet the radius to 10–1000 metres.');
+      }
+      const position = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject,
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }));
+      const saved = await rpc('setClassroomLocation', position.coords.latitude, position.coords.longitude, radius);
+      byId('clear-location').hidden = !saved.enabled;
+      notice('location-status', ['已啟用，範圍半徑 ' + saved.radiusMeters + ' 公尺。學生定位不會保存。',
+        'On, with a radius of ' + saved.radiusMeters + ' metres. Student coordinates are not saved.']);
+    }));
+    byId('clear-location').addEventListener('click', () => action(async () => {
+      const saved = await rpc('clearClassroomLocation');
+      byId('location-radius').value = saved.radiusMeters;
+      byId('clear-location').hidden = true;
+      notice('location-status', ['位置檢查未啟用。', 'Location check is off.']);
+    }));
     byId('clear-tests').addEventListener('click', () => action(async () => {
       await rpc('clearTestSessions');
       await loadHome();
