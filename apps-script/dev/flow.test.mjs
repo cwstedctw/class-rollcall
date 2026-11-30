@@ -1380,3 +1380,11 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+test('投影防休眠（#51）：老師頁在投影 QR 時呼叫 Screen Wake Lock API 並在關閉或隱藏時釋放', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /navigator\.wakeLock\.request\('screen'\)/);
+  assert.match(teacher, /syncWakeLock\(\)/);
+  assert.match(teacher, /visibilitychange/);
+});
