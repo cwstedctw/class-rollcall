@@ -702,6 +702,36 @@ function cachePut_(key, value, seconds = 21600) {
   }
 }
 
+function cacheRemove_(key) {
+  try {
+    CacheService.getScriptCache().remove(key);
+  } catch (err) {
+    // 刪不掉就等它自己過期。
+  }
+}
+
+// 位置檢查的通行紀錄（QA 第 I 輪）：學生送出有效的碼、後端回 locationRequired 的那一刻記下來，綁「這一場＋這位學生」。
+// 只放時間與來源（QR／手動碼），不放座標。有效 3 分鐘：夠學生看說明卡、按按鈕、等手機定位（最多 12 秒）再重試幾次；
+// 再久就要重新輸入投影幕上的碼。場次結束後重新開放，之前的通行紀錄不能用（時間早於重新開放的那一刻）。
+const LOCATION_PASS_SEC_ = 180;
+
+function locationPassKey_(id, sid) {
+  return 'locpass_' + id + ':' + sid;
+}
+
+function rememberLocationPass_(session, sid, timeMs, source) {
+  if (locationPass_(session, sid, timeMs)) return;   // 已經有還沒過期的：留著第一次的時間
+  cachePut_(locationPassKey_(session.id, sid), { t: timeMs, src: source }, LOCATION_PASS_SEC_);
+}
+
+function locationPass_(session, sid, nowMs) {
+  const pass = cacheGet_(locationPassKey_(session.id, sid));
+  if (!pass || !Number.isFinite(pass.t)) return null;
+  const startedAt = session.reopenedAtMs || session.openedAtMs;
+  if (pass.t < startedAt || nowMs - pass.t > LOCATION_PASS_SEC_ * 1000) return null;
+  return { t: pass.t, src: pass.src === '手動碼' ? '手動碼' : 'QR' };
+}
+
 // 一次往返拿好幾個快取值（學生簽到那條路每省一次往返約 0.02–0.05 秒）。拿不到的鍵不會出現在結果裡。
 function cacheGetAll_(keys) {
   const found = {};
@@ -1061,6 +1091,21 @@ function checkInForSession_(email, id, code, location) {
   const session = readSession_(id);
   const now = Date.now();
   if (!session || sessionPhase_(session, now) !== 'open') return closedResult_(session);
+  // 帶位置的第二次送出（QA 第 I 輪）：這位學生在這一場有還沒過期的通行紀錄，就不重驗碼、不算打錯，
+  // 直接比對位置；準時或遲到與紀錄時間用通行紀錄上的時間（他第一次送出有效碼的那一刻）。
+  if (location != null && session.geofence) {
+    const pass = locationPass_(session, sid, now);
+    if (pass) {
+      const passed = recordStudentCheckin_(session, email, sid, pass.src, pass.t, location);
+      if (passed.kind === 'locationRequired') Object.assign(passed, { sessionId: id, code: cleanCode_(code) });
+      return passed;
+    }
+    // 通行紀錄剛用過（已經簽到）或老師標過狀態：照結果回答，不重驗那個舊碼。
+    const known = cacheGetAll_([checkinCacheKey_(id, sid), teacherCacheKey_(id, sid)]);
+    const answer = cachedCheckinAnswer_(known[teacherCacheKey_(id, sid)], known[checkinCacheKey_(id, sid)],
+      { bookName: session.bookName, date: session.date });
+    if (answer) return answer;
+  }
   if (!checkCode_(code, session, now, hmac_).ok) {
     return studentResult_(recordWrongCode_(id, sid) ? 'rateLimited' : 'wrong');
   }
@@ -1124,7 +1169,11 @@ function recordStudentCheckin_(session, email, sid, source, arrivedAt = Date.now
   }
   if (student) {
     const where = locationResult_(session, location);
-    if (where) return where;
+    if (where) {
+      // 碼已經驗過、只差位置：記一張通行紀錄（QA 第 I 輪），學生按「確認位置並簽到」帶位置再送時不必重驗碼。
+      if (where.kind === 'locationRequired') rememberLocationPass_(session, sid, arrivedAt, source);
+      return where;
+    }
   }
   // Check the authoritative state after resolving the roster and opening the log.
   staleProps_();
@@ -1141,6 +1190,8 @@ function recordStudentCheckin_(session, email, sid, source, arrivedAt = Date.now
   const blocked = rememberFirstCheckin_(key, teacherKey, checkedAt);
   // 寫紀錄的同時老師剛好標了缺席或請假：照老師的決定回答。
   if (blocked) return studentResult_(blocked);
+  // 出席記下了：這一場的通行紀錄用過就作廢。
+  if (session.geofence) cacheRemove_(locationPassKey_(session.id, sid));
   // Issue #32（PR #45）全班已簽到人數、Issue #24（PR #28）累計出席次數：用上面那一次讀取，加上剛剛記的這一列來算。
   // 讀不到或算不出來就不顯示，簽到本身照樣成功。
   let extras = {};

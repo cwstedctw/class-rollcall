@@ -3236,3 +3236,85 @@ function studentSimFromHtml(gas, sid, html, geo, urlParams) {
   vm.runInContext(script, sandbox);
   return { el, events, rpcs: () => events.filter((e) => e[0] === 'rpc'), geos: () => events.filter((e) => e[0] === 'geo') };
 }
+
+// ───────── QA 第 I 輪：位置檢查的第二次送出用「通行紀錄」，不重驗碼、不算打錯 ─────────
+
+const wrongCount = (gas, session, sid) => cacheValue(gas, `wrong_code_${session.id}:${sid}`) || 0;
+const INSIDE = { latitude: 25.0002, longitude: 121.0001 };
+const OUTSIDE = { latitude: 25.1, longitude: 121 };
+const firstSend = (gas, sid, view) => gas.as(mail(sid)).call('checkInByCode', view.code);
+const secondSend = (gas, sid, first, location) =>
+  gas.as(mail(sid)).call('checkInForSessionByLocation', first.sessionId, first.code, location);
+
+test('QA I：5 秒換碼、十幾秒後才帶位置送來——簽到成功、準時、時間是第一次送出的時間、不算打錯；連做幾次也不會被鎖', () => {
+  const { gas, bookId } = fresh();
+  const session = gas.as(TEACHER).call('startSession', bookId, { durationMin: 30, rotateSec: 5, lateAfterMin: 1 }, FENCE);
+  for (const [i, sid] of ['S0000001', 'S0000002', 'S0000003', 'S0000004', 'S0000005'].entries()) {
+    gas.setNow(session.openedAtMs + 50_000 + i * 1000);      // 門檻前 10 秒左右送出有效的碼
+    const sentAt = gas.now();
+    const first = firstSend(gas, sid, tick(gas, session));
+    assert.equal(first.kind, 'locationRequired');
+    gas.advance(15_000);                                       // 看說明卡、按按鈕、等定位：已經過了換碼寬限、也過了遲到門檻
+    const second = secondSend(gas, sid, first, INSIDE);
+    assert.equal(second.kind, 'success', `${sid}：第二次帶位置送來要成功`);
+    assert.equal(second.status, '準時', '準時或遲到照第一次送出有效碼的時間');
+    assert.equal(second.time, taipeiTime(sentAt));
+    assert.equal(wrongCount(gas, session, sid), 0, '不算打錯');
+    const row = studentRows(gas, session).find((r) => r[4] === sid);
+    assert.equal(new Date(row[0]).getTime(), sentAt, '紀錄的時間是第一次送出的時間');
+  }
+});
+
+test('QA I：通行紀錄過期、或場次結束後重新開放，再送就照一般驗碼（碼過期回原本的訊息）', () => {
+  const { gas, bookId } = fresh();
+  const session = gas.as(TEACHER).call('startSession', bookId, { durationMin: 30, rotateSec: 5, lateAfterMin: 0 }, FENCE);
+  const first = firstSend(gas, 'S0000001', session);
+  gas.advance(10 * 60_000);
+  assert.equal(secondSend(gas, 'S0000001', first, INSIDE).kind, 'wrong', '通行紀錄過期：照一般驗碼，舊碼過期');
+
+  const again = firstSend(gas, 'S0000002', tick(gas, session));
+  assert.equal(again.kind, 'locationRequired');
+  close(gas, session);
+  gas.advance(1000);
+  gas.as(TEACHER).call('startSession', bookId, { durationMin: 30, rotateSec: 5, lateAfterMin: 0 }, null);   // 重新開放同一場
+  assert.notEqual(secondSend(gas, 'S0000002', again, INSIDE).kind, 'success', '結束前拿到的通行紀錄，重新開放後不能用');
+});
+
+test('QA I：通行紀錄綁學號與場次——別的學生、別的場次拿不到；沒送過有效碼直接帶位置來的不放行', () => {
+  const { gas, bookId } = fresh();
+  const demo = gas.as(TEACHER).call('createDemoBook');
+  const a = gas.as(TEACHER).call('startSession', bookId, { durationMin: 30, rotateSec: 5, lateAfterMin: 0 }, FENCE);
+  const b = gas.as(TEACHER).call('startSession', demo.id, { durationMin: 30, rotateSec: 5, lateAfterMin: 0 }, FENCE);
+  const first = firstSend(gas, 'S0000001', a);
+  assert.equal(first.kind, 'locationRequired');
+  gas.advance(20_000);
+  assert.notEqual(secondSend(gas, 'S0000002', first, INSIDE).kind, 'success', '別的學生不能用');
+  assert.notEqual(gas.as(mail('S0000001')).call('checkInForSessionByLocation', b.id, first.code, INSIDE).kind, 'success', '別的場次不能用');
+  assert.notEqual(gas.as(mail('S0000003')).call('checkInForSessionByLocation', a.id, 'ZZZZZZ', INSIDE).kind, 'success', '沒送過有效碼不放行');
+  assert.equal(stateOf(gas, a, 'S0000002').state, '');
+  assert.equal(stateOf(gas, a, 'S0000003').state, '');
+  assert.equal(secondSend(gas, 'S0000001', first, INSIDE).kind, 'success', '本人在本場照樣可以用');
+});
+
+test('QA I：用過就作廢——同一位學生之後再送走「已經簽到」；位置不在範圍或拿不到位置時通行紀錄還在，再按一次就成功', () => {
+  const { gas, bookId } = fresh();
+  const session = gas.as(TEACHER).call('startSession', bookId, { durationMin: 30, rotateSec: 5, lateAfterMin: 0 }, FENCE);
+  const sentAt = gas.now();
+  const first = firstSend(gas, 'S0000001', session);
+  gas.advance(8_000);
+  assert.equal(secondSend(gas, 'S0000001', first, OUTSIDE).kind, 'outsideClassroom');
+  gas.advance(8_000);
+  assert.equal(secondSend(gas, 'S0000001', first, { latitude: 'x' }).kind, 'locationUnavailable');
+  gas.advance(8_000);
+  const ok = secondSend(gas, 'S0000001', first, INSIDE);
+  assert.equal(ok.kind, 'success', '通行紀錄還在，再按一次就成功');
+  assert.equal(ok.time, taipeiTime(sentAt));
+  assert.equal(wrongCount(gas, session, 'S0000001'), 0);
+  const rows = studentRows(gas, session).length;
+  gas.advance(8_000);
+  assert.equal(secondSend(gas, 'S0000001', first, INSIDE).kind, 'duplicate', '用過之後再送：已經簽到');
+  assert.equal(studentRows(gas, session).length, rows, '沒有多記一列');
+  assert.equal(wrongCount(gas, session, 'S0000001'), 0);
+  const passes = [...gas.cache.entries()].filter(([key]) => key.startsWith('locpass_'));
+  for (const [, entry] of passes) assert.ok(!/25\.|121\./.test(entry.value), '通行紀錄裡只放時間，不放座標');
+});
