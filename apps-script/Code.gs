@@ -56,7 +56,7 @@ function checkInByCode(code) {
     if (matches.length > 1) return studentResult_('ambiguous');
     if (matches.length === 1) {
       matchedId = matches[0].id;
-      return recordStudentCheckin_(matches[0], email, sid, '手動碼');
+      return recordStudentCheckin_(matches[0], email, sid, '手動碼', now);
     }
     if (!open.length) return studentResult_('closed');
     if (checks[0].check.reason === 'format') return studentResult_('format');
@@ -1002,10 +1002,12 @@ function checkInForSession_(email, id, code) {
   if (!checkCode_(code, session, now, hmac_).ok) {
     return studentResult_(recordWrongCode_(id, sid) ? 'rateLimited' : 'wrong');
   }
-  return recordStudentCheckin_(session, email, sid, 'QR');
+  return recordStudentCheckin_(session, email, sid, 'QR', now);
 }
 
-function recordStudentCheckin_(session, email, sid, source) {
+// arrivedAt＝學生的請求一進來、檢查完碼的那個時間（立霧複驗 E1）：準時／遲到與寫進紀錄的時間都用它，
+// 後面讀紀錄、讀名冊花掉的時間不會讓剛好在門檻前掃到的人變成遲到。「場次還開著嗎」仍照寫入當下判斷。
+function recordStudentCheckin_(session, email, sid, source, arrivedAt = Date.now()) {
   const key = checkinCacheKey_(session.id, sid);
   const wrongKey = wrongCodeKey_(session.id, sid);
   const rosterKey = 'roster_' + session.id;
@@ -1045,16 +1047,22 @@ function recordStudentCheckin_(session, email, sid, source) {
     }
     const known = rows ? knownCheckinResult_(rows, session, sid) : null;
     if (known) {
-      cachePut_(key, known.cache);
-      return studentResult_(known.kind, known.kind === 'duplicate'
-        ? Object.assign(details, { time: taipeiTime_(known.cache) }) : {});
+      // 立霧複驗 E2：讀紀錄的這段時間，老師可能剛改了狀態並寫了快取。寫回快取之前再看一次，
+      // 已經有人寫了就照快取裡的回答，不拿這份讀到的舊結果蓋掉它。
+      const latest = cacheGet_(key);
+      const answer = latest == null ? known.cache : latest;
+      if (latest == null) cachePut_(key, known.cache);
+      if (answer === 'cancelled' || answer === 'excused') return studentResult_(answer);
+      if (typeof answer === 'number') {
+        return studentResult_('duplicate', Object.assign(details, { time: taipeiTime_(answer) }));
+      }
     }
   }
   // Check the authoritative state after resolving the roster and opening the log.
   staleProps_();
   const fresh = readSession_(session.id);
-  const checkedAt = Date.now();
-  if (!fresh || sessionPhase_(fresh, checkedAt) !== 'open') return closedResult_(fresh);
+  const checkedAt = arrivedAt;
+  if (!fresh || sessionPhase_(fresh, Date.now()) !== 'open') return closedResult_(fresh);
   const status = student ? arrivalStatus_(fresh, checkedAt) : '不在名冊';
   appendCheckin_(sheet, fresh, sid, student ? student.name : '', status, source, checkedAt);
 
@@ -1062,7 +1070,10 @@ function recordStudentCheckin_(session, email, sid, source) {
     cachePut_(key, 'notInRoster');
     return studentResult_('notInRoster');
   }
-  if (!rememberFirstCheckin_(key, checkedAt)) return studentResult_('cancelled');
+  if (!rememberFirstCheckin_(key, checkedAt)) {
+    // 寫紀錄的同時老師剛好標了缺席或請假：照老師的決定回答。
+    return studentResult_(cacheGet_(key) === 'excused' ? 'excused' : 'cancelled');
+  }
   // Issue #32（PR #45）全班已簽到人數、Issue #24（PR #28）累計出席次數：用上面那一次讀取，加上剛剛記的這一列來算。
   // 讀不到或算不出來就不顯示，簽到本身照樣成功。
   let extras = {};
