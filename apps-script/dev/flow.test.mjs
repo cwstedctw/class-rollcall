@@ -1380,3 +1380,11 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+test('內建瀏覽器警示（#52）：學生頁主動偵測 LINE / FB / IG 並顯示中英文雙語提醒', () => {
+  const { gas } = fresh();
+  const student = gas.as(STUDENT).page({});
+  assert.match(student, /id="inapp-warning"/);
+  assert.match(student, /Line\\\/\|FBAN\|FBAV\|Instagram/);
+  assert.match(student, /Chrome \/ Safari/);
+});
