@@ -1433,3 +1433,56 @@ test('老師頁後台設定請假：寫入紀錄表與成績簿「請假」、�
   assert.match(student, /老師已為你登記請假/);
   assert.match(student, /marked you as excused/);
 });
+
+test('老師頁後台設請假後再改回出席與未到：成績簿依序變成「請假」→ 1 → 0；老師手打在試算表的字仍不覆蓋', () => {
+  const { gas, bookId, grade, col } = fresh();
+  const session = start(gas, bookId, timed(10));
+
+  // 進行中：設請假 → 同步變「請假」→ 改為出席 → 同步變 1 → 改為未到 → 同步變 0
+  mark(gas, session, 'S0000003', 'excused');
+  assert.equal(sync(gas, session).liveError, '');
+  assert.equal(grade()[3][col], '請假');
+
+  gas.advance(1000);
+  mark(gas, session, 'S0000003', true);
+  let synced = sync(gas, session);
+  assert.equal(synced.liveError, '');
+  assert.equal(synced.liveBlocked, 0);
+  assert.equal(grade()[3][col], 1, '設請假後改為出席，成績簿要變成 1');
+
+  gas.advance(1000);
+  mark(gas, session, 'S0000003', 'excused');
+  sync(gas, session);
+  assert.equal(grade()[3][col], '請假');
+
+  gas.advance(1000);
+  mark(gas, session, 'S0000003', false);
+  synced = sync(gas, session);
+  assert.equal(synced.liveError, '');
+  assert.equal(synced.liveBlocked, 0);
+  assert.equal(grade()[3][col], 0, '設請假後改為未到，成績簿要變成 0');
+
+  // 老師自己在試算表手打的「請假」（沒透過網頁設請假）仍不能被覆蓋
+  grade()[2][col] = '請假';
+  gas.advance(1000);
+  mark(gas, session, 'S0000002', true);
+  synced = sync(gas, session);
+  assert.equal(grade()[2][col], '請假', '老師自己在試算表手打的字不能動');
+  assert.equal(synced.liveBlocked, 1);
+
+  // 收場之後：設請假 → 改為出席（1）→ 改為未到（0）一樣能改回來
+  close(gas, session);
+  mark(gas, session, 'S0000004', 'excused');
+  assert.equal(grade()[4][col], '請假');
+  gas.advance(1000);
+  const backPresent = mark(gas, session, 'S0000004', true);
+  assert.equal(backPresent.error, '');
+  assert.equal(grade()[4][col], 1, '收場後設請假再改為出席，成績簿要變成 1');
+  gas.advance(1000);
+  mark(gas, session, 'S0000004', 'excused');
+  assert.equal(grade()[4][col], '請假');
+  gas.advance(1000);
+  const backAbsent = mark(gas, session, 'S0000004', false);
+  assert.equal(backAbsent.error, '');
+  assert.equal(grade()[4][col], 0, '收場後設請假再改為未到，成績簿要變成 0');
+});

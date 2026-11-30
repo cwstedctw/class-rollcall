@@ -284,6 +284,7 @@ function liveSync_(session) {
   const present = presentSet_(checkins);
   const cancelled = cancelledSids_(checkins);
   const excused = excusedSids_(checkins);
+  const everExcused = everExcusedSids_(checkins);
   let roster = rosterFor_(session);
   try {
     const grade = readGrade_(session.bookId, session.date);
@@ -292,7 +293,7 @@ function liveSync_(session) {
     }
     roster = rosterFromRows_(grade.rows).list;
     cacheRoster_(session, roster);
-    const plan = liveChanges_(grade.rows, grade.col, roster, present, cancelled, false, excused);
+    const plan = liveChanges_(grade.rows, grade.col, roster, present, cancelled, false, excused, everExcused);
     writeGradeColumn_(session, grade, plan.changes, 'live');
     session.liveSig = liveSignature_(roster, present, cancelled, excused);
     session.liveSynced = plan.ones;
@@ -457,7 +458,9 @@ function teacherMark(sessionId, sid, present) {
       // 回傳的畫面資料會帶 syncPending，老師頁隨即在背景把這一格寫進成績簿；場次摘要留到結束時一起更新。
       return sessionView_(session);
     }
-    const presentRecords = presentSet_(readCheckins_(session, log));
+    const allCheckins = readCheckins_(session, log);
+    const presentRecords = presentSet_(allCheckins);
+    const everExcused = everExcusedSids_(allCheckins);
     session.presentCount = summary_(roster, presentRecords).present;
     // 收起來之後（live）與舊版結束的場次（filled、topped）：只改這一位學生那一格（規格 5.6 第 6 點）。
     if (written === 'live' || written === 'filled' || written === 'topped') {
@@ -470,15 +473,20 @@ function teacherMark(sessionId, sid, present) {
         }
         session.written = written;
         const currentCell = grade.rows[current.row][grade.col];
+        const canReplaceExcused = currentCell === '請假' && everExcused.has(student.sid);
         if (isExcused && currentCell === '請假') return '';
-        if (cellState_(currentCell) === 'other') {
+        if (cellState_(currentCell) === 'other' && !canReplaceExcused) {
           // 那一格是老師寫的字或公式：簽到紀錄已經記了，成績簿這一格留給老師自己改。
           session.mismatches = [current.row + 2];
           return bi_('這位學生那一格已經是別的內容，沒有覆蓋；紀錄已記下，請直接在試算表核對。',
             'That cell already holds other content and was left as is. The record was saved; please check the spreadsheet.');
         }
         session.written = 'error';
-        writeGradeColumn_(session, grade, [{ row: current.row, value: isExcused ? '請假' : present ? 1 : 0 }], 'mark');
+        writeGradeColumn_(session, grade, [{
+          row: current.row,
+          value: isExcused ? '請假' : present ? 1 : 0,
+          fromExcused: canReplaceExcused,
+        }], 'mark');
         session.written = written;
       });
     } else if (written === 'occupied') {
@@ -1073,6 +1081,7 @@ function collectSessionLocked_(session) {
     const present = presentSet_(checkins);
     const cancelled = cancelledSids_(checkins);
     const excused = excusedSids_(checkins);
+    const everExcused = everExcusedSids_(checkins);
     const grade = readGrade_(session.bookId, session.date);
     const roster = rosterFromRows_(grade.rows).list;
     cacheRoster_(session, roster);
@@ -1084,7 +1093,7 @@ function collectSessionLocked_(session) {
       session.written = 'missing';
       return '';
     }
-    const plan = liveChanges_(grade.rows, grade.col, roster, present, cancelled, false, excused);
+    const plan = liveChanges_(grade.rows, grade.col, roster, present, cancelled, false, excused, everExcused);
     writeGradeColumn_(session, grade, plan.changes, 'live');
     session.liveSig = liveSignature_(roster, present, cancelled, excused);
     session.liveSynced = plan.ones;
@@ -1158,12 +1167,14 @@ function writeGradeColumn_(session, grade, changes, mode) {
     }
     const currentValues = rows.map((_, row) => [formulas[row + 1][0] || fresh[row + 1][col]]);
     const checkedRows = mode === 'fill' ? rows.map((_, index) => index) : changes.map(({ row }) => row);
+    const changeByRow = new Map(changes.map(change => [change.row, change]));
     const changed = checkedRows.filter(row => {
       const current = currentValues[row][0];
+      const allowExcused = Boolean(changeByRow.get(row)?.fromExcused && current === '請假');
       return normSid_(fresh[row + 1][0]) !== normSid_(rows[row][0]) ||
         comparableWriteCell_(current) !== comparableWriteCell_(oldValues[row][0]) ||
         (mode === 'topUp' && !isTopUpTarget_(current)) ||
-        ((mode === 'mark' || mode === 'live') && cellState_(current) === 'other');
+        ((mode === 'mark' || mode === 'live') && cellState_(current) === 'other' && !allowExcused);
     });
     if (changed.length) {
       session.mismatches = changed.map(row => row + 2);

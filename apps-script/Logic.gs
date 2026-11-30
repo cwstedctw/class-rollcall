@@ -155,6 +155,17 @@ function excusedSids_(checkins) {
   return excused;
 }
 
+/** 這一場曾經透過點名網頁設過「老師請假」的學號（用來區分網頁寫進去的「請假」與老師在試算表自己手打的字）。 */
+function everExcusedSids_(checkins) {
+  const seen = new Set();
+  for (const checkin of checkins) {
+    if (checkin.status !== '老師請假') continue;
+    const sid = normSid_(checkin.sid);
+    if (sid) seen.add(sid);
+  }
+  return seen;
+}
+
 /** 成績簿日期欄一格的狀態：blank 空白、zero 0、one 1、other 其他內容（文字、公式、別的數字）。 */
 function cellState_(value) {
   if (blankCell_(value)) return 'blank';
@@ -169,7 +180,7 @@ function cellState_(value) {
  *   沒簽到、格子卻是 1＝老師自己在試算表填的，保留不動（kept 計數）。
  *   格子是 0、1、空白以外的內容一律不碰（blocked 記下列號）。
  */
-function liveChanges_(rows, col, roster, present, cancelled, final, excused = new Set()) {
+function liveChanges_(rows, col, roster, present, cancelled, final, excused = new Set(), everExcused = new Set()) {
   const changes = [];
   const blocked = [];
   let kept = 0;
@@ -178,8 +189,9 @@ function liveChanges_(rows, col, roster, present, cancelled, final, excused = ne
     const raw = rows[person.row][col];
     const state = cellState_(raw);
     const isExcused = excused.has(person.sid);
+    const canReplaceExcused = raw === '請假' && everExcused.has(person.sid);
     if (isExcused && raw === '請假') return;
-    if (state === 'other') {
+    if (state === 'other' && !canReplaceExcused) {
       blocked.push(person.row);
       return;
     }
@@ -190,7 +202,11 @@ function liveChanges_(rows, col, roster, present, cancelled, final, excused = ne
     else if (final && state === 'blank') target = 0;
     else if (state === 'one') kept++;
     const already = target === 1 ? state === 'one' : target === 0 ? state === 'zero' : false;
-    if (target !== null && !already) changes.push({ row: person.row, value: target });
+    if (target !== null && !already) {
+      changes.push(canReplaceExcused
+        ? { row: person.row, value: target, fromExcused: true }
+        : { row: person.row, value: target });
+    }
     if (target === 1) ones++;
   });
   return { changes, blocked, kept, ones };
