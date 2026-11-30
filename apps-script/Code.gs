@@ -1003,14 +1003,17 @@ function recordStudentCheckin_(session, email, sid, source) {
     return studentResult_('notInRoster');
   }
   if (!rememberFirstCheckin_(key, checkedAt)) return studentResult_('cancelled');
-
   const checkins = readCheckins_(fresh, book);
   const present = presentSet_(checkins);
   const presentCount = summary_(roster, present).present;
-
+  // Issue #24：順便告訴學生這門課累計出席幾次（剛剛這一筆已經寫進去了）。讀不到就不顯示，不影響簽到。
+  let totals = {};
+  try {
+    totals = attendanceTotals_(sheet.getDataRange().getValues().slice(1), fresh.bookName, sid);
+  } catch (err) { /* 累計次數只是附帶資訊 */ }
   return studentResult_('success', Object.assign(details, {
     time: taipeiTime_(checkedAt), sid, name: student.name, status, presentCount,
-  }));
+  }, totals));
 }
 
 function checkinCacheKey_(id, sid) {

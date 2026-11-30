@@ -218,6 +218,11 @@
       if (verified && typeof result.presentCount === 'number') {
         fields.push(detail(['目前全班已簽到人數', 'Checked-in count'], String(result.presentCount)));
       }
+      if (result.kind === 'success' && Number.isInteger(result.totalCount)) {
+        const late = Number.isInteger(result.lateCount) ? result.lateCount : 0;
+        fields.push(detail(['累計出席', 'Attendance so far'],
+          result.totalCount + ' 次（遲到 ' + late + ' 次） ' + result.totalCount + ' times (' + late + ' late)'));
+      }
       details.replaceChildren(...fields);
       details.hidden = !fields.length;
     }
