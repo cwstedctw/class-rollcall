@@ -79,6 +79,14 @@
     }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
     button:disabled { opacity: .68; cursor: wait; }
+    #inapp-warning {
+      background: var(--note-bg);
+      color: var(--note);
+      border-radius: .9rem;
+      padding: .85rem 1rem;
+      margin-bottom: .8rem;
+      font-size: .98rem;
+    }
     #pending { color: var(--muted); }
     #switch { margin-top: .9rem; display: grid; gap: .8rem; }
     #switch ol { margin: 0; padding-left: 1.3rem; display: grid; gap: .45rem; font-size: 1.05rem; }
@@ -99,6 +107,10 @@
 <body>
   <main>
     <h1>課堂簽到 <span class="en" lang="en">Check-in</span></h1>
+    <div id="inapp-warning" role="alert" hidden>
+      偵測到你正在使用 App 內建瀏覽器，Google 登入可能會失敗。請點選右上角或右下角「以 Chrome / Safari 開啟」，或改用手機內建相機重新掃描 QR。
+      <span class="en" lang="en">You’re using an in-app browser (LINE / FB / IG), where Google sign-in may fail. Please open this link in Chrome or Safari, or scan the QR with your phone’s built-in camera.</span>
+    </div>
     <div id="result" role="status" aria-live="polite" hidden>
       <h2 id="heading"></h2>
       <p id="message" hidden></p>
@@ -131,6 +143,9 @@
     'use strict';
 
     const byId = id => document.getElementById(id);
+    if (/Line\/|FBAN|FBAV|Instagram/i.test(navigator.userAgent || '')) {
+      byId('inapp-warning').hidden = false;
+    }
     const element = (tag, text) => Object.assign(document.createElement(tag), {textContent: text});
     function bi(zh, en) {
       const fragment = document.createDocumentFragment();
