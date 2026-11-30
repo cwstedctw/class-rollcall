@@ -632,6 +632,14 @@
       group.append(heading);
       const list = element('ul', '');
       list.className = 'roster-list';
+      if (!entries.length) {
+        const item = element('li', '');
+        item.className = 'roster-entry';
+        const empty = element('p', '');
+        empty.append(bi('（無）', '(None)'));
+        item.append(empty);
+        list.append(item);
+      }
       entries.forEach(entry => {
         const item = element('li', '');
         item.className = 'roster-entry';

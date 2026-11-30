@@ -7,6 +7,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { makeGas, mail, TEACHER } from './gasfake.mjs';
 import { seed } from './seed.mjs';
 
@@ -1454,3 +1455,88 @@ test('學生輸入格式錯誤的簽到碼時回 format 且不累計打錯次數
   assert.match(studentPage, /6 碼英數字，不包含 0、O、1、I、L。/);
   assert.match(studentPage, /6 letters or digits \(0, O, 1, I, and L are never used\)\./);
 });
+
+test('Issue #21：老師頁名單分組 0 人時顯示中英文提示「（無）(None)」，有人的組不顯示', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+
+  class MockElement {
+    constructor(tag) {
+      this.tag = tag;
+      this.children = [];
+      this.textContent = '';
+      this.className = '';
+      this.lang = '';
+    }
+    append(...children) {
+      for (const c of children) {
+        if (typeof c === 'string') {
+          const t = new MockElement('#text');
+          t.textContent = c;
+          this.children.push(t);
+        } else if (c.isFragment) {
+          this.children.push(...c.children);
+        } else {
+          this.children.push(c);
+        }
+      }
+    }
+    addEventListener() {}
+    get text() {
+      return this.textContent + this.children.map(c => c.text).join('');
+    }
+  }
+
+  const doc = {
+    createElement: (tag) => new MockElement(tag),
+    createDocumentFragment: () => ({
+      isFragment: true,
+      children: [],
+      append(...c) {
+        for (const item of c) {
+          if (typeof item === 'string') {
+            const t = new MockElement('#text');
+            t.textContent = item;
+            this.children.push(t);
+          } else {
+            this.children.push(item);
+          }
+        }
+      }
+    })
+  };
+
+  const fnMatch = teacher.match(/function rosterGroup\([\s\S]*?\n    \}/);
+  assert.ok(fnMatch, '老師頁必須包含 rosterGroup 函式');
+
+  const context = {
+    document: doc,
+    statusText: (s) => s,
+    element: (tag, text) => Object.assign(doc.createElement(tag), { textContent: text }),
+    bi: (zh, en) => {
+      const frag = doc.createDocumentFragment();
+      frag.append(Object.assign(doc.createElement('span'), { textContent: zh }));
+      if (en) {
+        frag.append(' ', Object.assign(doc.createElement('span'), { textContent: en, className: 'en', lang: 'en' }));
+      }
+      return frag;
+    },
+    setBi: () => {},
+    action: () => {},
+    rpc: () => {},
+    active: { id: 'test' }
+  };
+
+  vm.runInNewContext(fnMatch[0] + '\nthis.rosterGroup = rosterGroup;', context);
+
+  // 1. 0 人的組（如剛開始時已到 0 人）：必須顯示「（無）」與「(None)」提示
+  const emptyGroup = context.rosterGroup(['已到', 'Present'], []);
+  assert.match(emptyGroup.text, /（無）/, '0 人的組必須顯示中文提示「（無）」');
+  assert.match(emptyGroup.text, /\(None\)/, '0 人的組必須顯示英文提示「(None)」');
+
+  // 2. 有人的組（如未到 1 人）：不應顯示「（無）」或「(None)」
+  const nonEmptyGroup = context.rosterGroup(['未到', 'Absent'], [{ sid: 'S0000001', name: '王小明', present: false }]);
+  assert.doesNotMatch(nonEmptyGroup.text, /（無）/, '有人的組不應顯示「（無）」');
+  assert.doesNotMatch(nonEmptyGroup.text, /\(None\)/, '有人的組不應顯示「(None)」');
+});
+
