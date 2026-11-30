@@ -29,7 +29,10 @@ function doGet(e) {
   let result = studentResult_(sidFromEmail_(email) ? 'manual' : 'unauthorized');
   if (viaQr) {
     result = studentRequest_(() => checkInForSession_(email, params.s, params.k));
-  } else if (sidFromEmail_(email) && classroomGeofence_()) {
+  }
+  // The stale-QR page also offers manual-code check-in. Carry the location
+  // requirement to that form even when the QR request itself was rejected.
+  if (sidFromEmail_(email) && classroomGeofence_()) {
     result.requiresLocation = true;
   }
   // 非東華帳號：附上「用東華帳號簽到」按鈕要去的網址（帶東華網域，Google 會挑或要求登入東華帳號）。

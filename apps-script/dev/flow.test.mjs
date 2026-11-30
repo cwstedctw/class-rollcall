@@ -1389,3 +1389,46 @@ test('新增點名時位置偵測：學生簽到頁要求瀏覽器取得當次�
   assert.match(student, /navigator\.geolocation\.getCurrentPosition/,
     '學生送出簽到時，頁面應取得一次定位以檢查是否在教室範圍內');
 });
+
+test('教室位置檢查：沒有設定時照常簽到；設定後範圍內成功、範圍外與未提供位置都被擋下', () => {
+  const { gas, bookId } = fresh();
+  const legacy = start(gas, bookId);
+  assert.equal(gas.as(mail('S0000001')).call('checkInByCode', legacy.code).kind, 'success');
+
+  gas.as(TEACHER).call('setClassroomLocation', 25, 121, 100);
+  const session = start(gas, bookId);
+  assert.equal(gas.as(mail('S0000002')).call('checkInByCode', session.code,
+    { latitude: 25, longitude: 121 }).kind, 'success');
+  assert.equal(gas.as(mail('S0000003')).call('checkInByCode', session.code,
+    { latitude: 26, longitude: 122 }).kind, 'outsideClassroom');
+  assert.equal(gas.as(mail('S0000004')).call('checkInByCode', session.code).kind, 'locationUnavailable');
+});
+
+test('教室位置檢查：成功簽到的紀錄列不包含學生座標', () => {
+  const { gas, bookId } = fresh();
+  gas.as(TEACHER).call('setClassroomLocation', 25, 121, 100);
+  const session = start(gas, bookId);
+  const latitude = 25.0001;
+  const longitude = 121.0001;
+
+  assert.equal(gas.as(mail('S0000001')).call('checkInByCode', session.code,
+    { latitude, longitude }).kind, 'success');
+  const records = logRows(gas, '簽到');
+  assert.equal(records.length, 1);
+  assert.equal(records[0].length, gas.sheet('簽到')[0].length);
+  assert.equal(JSON.stringify(records), JSON.stringify(records).replace(String(latitude), ''));
+  assert.equal(JSON.stringify(records), JSON.stringify(records).replace(String(longitude), ''));
+});
+
+test('過期 QR 後改用手動碼：位置檢查啟用時學生頁仍要求取得定位', () => {
+  const { gas, bookId } = fresh();
+  gas.as(TEACHER).call('setClassroomLocation', 25, 121, 100);
+  const session = start(gas, bookId);
+  gas.advance(80_000);
+  const staleQrPage = gas.as(mail('S0000001')).page({ s: session.id, k: session.code });
+  const result = pageResult(staleQrPage);
+
+  assert.equal(result.kind, 'wrong', '舊 QR 顯示過期，讓學生改輸入投影幕上的新碼');
+  assert.equal(result.requiresLocation, true,
+    '即使舊 QR 無效，手動輸入新碼之前也要先取得位置');
+});
