@@ -247,15 +247,28 @@
     }
 
     let autoSubmitTimer = null;
-    byId('code').addEventListener('input', () => {
+    // 中文輸入法（注音、倉頡）組字中按到的字還沒確定，不能拿去送（Issue #33，PR #47 的點子）。
+    // 有的瀏覽器組字中的 input 事件不帶 isComposing，所以另外用 compositionstart／end 記一個旗標；組完字再檢查一次。
+    let composing = false;
+    function scheduleAutoSubmit(event) {
       clearTimeout(autoSubmitTimer);
+      if (composing || (event && event.isComposing)) return;
       const code = byId('code').value.replace(/\s/g, '').toUpperCase();
       if (code.length === 6 && !byId('submit').disabled) {
         autoSubmitTimer = setTimeout(() => {
           byId('manual').requestSubmit();
         }, 350);
       }
+    }
+    byId('code').addEventListener('compositionstart', () => {
+      composing = true;
+      clearTimeout(autoSubmitTimer);
     });
+    byId('code').addEventListener('compositionend', () => {
+      composing = false;
+      scheduleAutoSubmit();
+    });
+    byId('code').addEventListener('input', scheduleAutoSubmit);
 
     byId('manual').addEventListener('submit', async event => {
       event.preventDefault();

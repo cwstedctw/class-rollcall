@@ -1636,3 +1636,45 @@ test('學生頁：手動輸入或貼上滿 6 碼時自動送出簽到（含 350m
   assert.equal(manualForm.submitted, true, '輸入滿 6 碼且停頓 350ms 應自動呼叫 requestSubmit');
 });
 
+
+test('QA（PR #18，Issue #33）：中文輸入法組字中滿 6 碼不送出，組完字才送', async () => {
+  const { gas } = fresh();
+  const student = gas.as(mail('S0000001')).page({});
+  const vm = await import('node:vm');
+  const script = student.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const elements = {};
+  const el = (id) => (elements[id] ??= {
+    id, value: '', disabled: false, hidden: false, listeners: {}, dataset: {},
+    addEventListener(name, fn) { this.listeners[name] = fn; },
+    requestSubmit() { this.submitted = (this.submitted || 0) + 1; },
+    replaceChildren() {}, remove() {}, select() {},
+  });
+  const sandbox = {
+    document: { getElementById: el, createElement: () => ({ append() {} }), createDocumentFragment: () => ({ append() {} }) },
+    navigator: { userAgent: 'Mozilla/5.0' }, setTimeout, clearTimeout,
+    google: { script: { run: {}, url: { getLocation() {} } } },
+  };
+  vm.createContext(sandbox);
+  el('initial-result').value = JSON.stringify({ kind: 'manual' });
+  vm.runInContext(script, sandbox);
+  const input = el('code');
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // 1. 組字中（isComposing）湊滿 6 碼：不送
+  input.value = 'ABCDEF';
+  input.listeners.input({ isComposing: true });
+  await wait(400);
+  assert.equal(el('manual').submitted, undefined, 'isComposing 的 input 不送出');
+
+  // 2. 瀏覽器沒帶 isComposing、但在 compositionstart 與 compositionend 之間：也不送
+  input.listeners.compositionstart();
+  input.listeners.input({ isComposing: false });
+  await wait(400);
+  assert.equal(el('manual').submitted, undefined, '組字旗標還在就不送');
+
+  // 3. 組完字：再檢查一次，滿 6 碼就送，而且只送一次
+  input.listeners.compositionend();
+  input.listeners.input({ isComposing: false });
+  await wait(400);
+  assert.equal(el('manual').submitted, 1, '組完字送出一次');
+});
