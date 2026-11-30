@@ -1568,3 +1568,71 @@ test('輸入錯誤次數過多的畫面要寫出要等 10 分鐘（中英文）'
   assert.match(html, /rateLimited:\s*\{[^}]*10 分鐘/, '中文要寫 10 分鐘');
   assert.match(html, /rateLimited:\s*\{[^}]*10 minutes/, '英文要寫 10 minutes');
 });
+
+test('學生頁：手動輸入或貼上滿 6 碼時自動送出簽到（含 350ms 緩衝防誤觸行為驗證）', async () => {
+  const { gas } = fresh();
+  const student = gas.as('S0000001@gms.ndhu.edu.tw').page({});
+
+  // 1. 原始碼特徵斷言
+  assert.match(student, /byId\('code'\)\.addEventListener\('input'/, '輸入框要有 input 事件監聽');
+  assert.match(student, /code\.length === 6/, '滿 6 碼時檢查長度');
+  assert.match(student, /autoSubmitTimer/, '要有計時器');
+  assert.match(student, /clearTimeout/, '要有清除計時器機制');
+  assert.match(student, /requestSubmit\(\)/, '自動觸發表單送出');
+
+  // 2. 真實執行期行為模擬（使用 Node 內建 vm 模組執行前端 Script）
+  const vm = await import('node:vm');
+  const scriptContent = student.match(/<script>([\s\S]*?)<\/script>/)[1];
+
+  const elements = {};
+  function mockElement(id) {
+    if (!elements[id]) {
+      elements[id] = {
+        id, value: '', disabled: false, hidden: false, listeners: {},
+        addEventListener(evt, fn) { this.listeners[evt] = fn; },
+        requestSubmit() { this.submitted = true; },
+        replaceChildren() {}, remove() {}
+      };
+    }
+    return elements[id];
+  }
+
+  const sandbox = {
+    document: {
+      getElementById: mockElement,
+      createElement: () => ({ append: () => {} }),
+      createDocumentFragment: () => ({ append: () => {} })
+    },
+    setTimeout, clearTimeout,
+    google: { script: { run: {}, url: { getLocation: () => {} } } }
+  };
+
+  vm.createContext(sandbox);
+  mockElement('initial-result').value = JSON.stringify({ kind: 'manual' });
+  vm.runInContext(scriptContent, sandbox);
+
+  const codeInput = mockElement('code');
+  const manualForm = mockElement('manual');
+
+  // 行為 A：輸入 5 個字時，不應送出
+  codeInput.value = 'ABCDE';
+  codeInput.listeners['input']();
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(manualForm.submitted, undefined, '輸入未滿 6 碼不得送出');
+
+  // 行為 B：輸入 6 個字但在 350ms 內按退格刪除，計時器應被取消、不應送出
+  codeInput.value = 'ABCDEF';
+  codeInput.listeners['input']();
+  await new Promise((r) => setTimeout(r, 100));
+  codeInput.value = 'ABCDE';
+  codeInput.listeners['input']();
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(manualForm.submitted, undefined, '350ms 內按 Backspace 應取消送出，防止誤送');
+
+  // 行為 C：正常輸入滿 6 碼，靜候 350ms 後應自動送出
+  codeInput.value = 'ABCDEF';
+  codeInput.listeners['input']();
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(manualForm.submitted, true, '輸入滿 6 碼且停頓 350ms 應自動呼叫 requestSubmit');
+});
+

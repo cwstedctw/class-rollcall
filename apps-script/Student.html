@@ -246,8 +246,20 @@
       showResult(result, Boolean(code) && canRetry(result));
     }
 
+    let autoSubmitTimer = null;
+    byId('code').addEventListener('input', () => {
+      clearTimeout(autoSubmitTimer);
+      const code = byId('code').value.replace(/\s/g, '').toUpperCase();
+      if (code.length === 6 && !byId('submit').disabled) {
+        autoSubmitTimer = setTimeout(() => {
+          byId('manual').requestSubmit();
+        }, 350);
+      }
+    });
+
     byId('manual').addEventListener('submit', async event => {
       event.preventDefault();
+      clearTimeout(autoSubmitTimer);
       if (byId('submit').disabled) return;
       const code = byId('code').value.replace(/\s/g, '').toUpperCase();
       setPending(true);
