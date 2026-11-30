@@ -1452,8 +1452,9 @@ test('學生輸入格式錯誤的簽到碼時回 format 且不累計打錯次數
   assert.match(studentPage, /format:\s*\{/);
   assert.match(studentPage, /簽到碼格式不對/);
   assert.match(studentPage, /Invalid code format/);
-  assert.match(studentPage, /6 碼英數字，不包含 0、O、1、I、L。/);
-  assert.match(studentPage, /6 letters or digits \(0, O, 1, I, and L are never used\)\./);
+  // QA 整合提示時改了字（Issue #31 一起併進來），這兩行跟著改。
+  assert.match(studentPage, /簽到碼是 6 碼英數字，不分大小寫，不會有 0、O、1、I、L。/);
+  assert.match(studentPage, /The code is 6 letters or digits, not case-sensitive, and never uses 0, O, 1, I, or L\./);
 });
 
 test('Issue #21：老師頁名單分組 0 人時顯示中英文提示「（無）(None)」，有人的組不顯示', () => {
@@ -1604,6 +1605,8 @@ test('學生頁：手動輸入或貼上滿 6 碼時自動送出簽到（含 350m
       createDocumentFragment: () => ({ append: () => {} })
     },
     setTimeout, clearTimeout,
+    // QA：PR #54 讓學生頁一開頭就讀 navigator.userAgent，這個假環境原本沒有 navigator 會整段跑不起來。
+    navigator: { userAgent: 'Mozilla/5.0' },
     google: { script: { run: {}, url: { getLocation: () => {} } } }
   };
 
@@ -1819,8 +1822,10 @@ test('改善學生簽到頁面的操作提示：頁面要清楚說明需輸入�
   const { gas, bookId } = fresh();
   const session = start(gas, bookId);
   const student = gas.as(mail('S0000001')).page({ s: session.id, k: session.code });
-  assert.match(student, /請輸入學號/);
-  assert.match(student, /老師提供的 6 碼驗證碼/);
+  // QA：頁面沒有學號欄，系統用登入的東華帳號認人，所以提示改成「不用輸入學號」。
+  assert.match(student, /不用輸入學號，系統會用你登入的東華帳號/);
+  assert.match(student, /No student ID needed/);
+  assert.doesNotMatch(student, /請輸入學號/);
 });
 
 test('內建瀏覽器警示（#52）：學生頁主動偵測 LINE / FB / IG 並顯示中英文雙語提醒', () => {
@@ -1828,5 +1833,61 @@ test('內建瀏覽器警示（#52）：學生頁主動偵測 LINE / FB / IG 並�
   const student = gas.as(mail('S0000001')).page({});
   assert.match(student, /id="inapp-warning"/);
   assert.match(student, /Line\\\/\|FBAN\|FBAV\|Instagram/);
-  assert.match(student, /Chrome \/ Safari/);
+  assert.match(student, /建議改用 Chrome 或 Safari 開啟這個網址/);
 });
+
+test('QA（Issue #19、#30、#31、#52）：學生頁提示整理成一區，每一句都對得上程式實際的做法', async () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId);
+  const student = gas.as(mail('S0000001')).page({});
+  const hint = student.match(/<ul id="code-hint">([\s\S]*?)<\/ul>/);
+  assert.ok(hint, '輸入框下面有一個提示區');
+  assert.match(student, /aria-describedby="code-hint"/, '輸入框跟提示區連起來，螢幕閱讀器讀得到');
+  assert.equal((hint[1].match(/<li>/g) || []).length, 3, '三句話，不疊四段');
+  for (const [zh, en] of [
+    ['不用輸入學號，系統會用你登入的東華帳號（學號@gms.ndhu.edu.tw）認人。', 'No student ID needed.'],
+    ['簽到碼是 6 碼英數字，不分大小寫，不會有 0、O、1、I、L。', 'not case-sensitive, and never uses 0, O, 1, I, or L.'],
+    ['打滿 6 碼會自動送出。', 'It’s sent automatically once you’ve typed all 6.'],
+  ]) {
+    assert.ok(hint[1].includes(zh), `提示區少了「${zh}」`);
+    assert.ok(hint[1].includes(en), `提示區少了「${en}」`);
+  }
+  assert.ok(!student.includes('請確認已登入學校 Google 帳號'), '舊的帳號提醒已併進提示區');
+  assert.ok(!/<input[^>]*name="(sid|studentId)"/.test(student), '頁面確實沒有學號欄');
+
+  // 「不用輸入學號」：學號來自登入帳號。
+  assert.equal(scan(gas, 'S0000001', session).sid, 'S0000001');
+  // 「不分大小寫」：小寫照收。
+  assert.equal(gas.as(mail('S0000002')).call('checkInByCode', session.code.toLowerCase()).kind, 'success');
+  // 「不會有 0、O、1、I、L」：字母表真的沒有這五個字，其他英數字都有。
+  const alphabet = vm.runInContext('CODE_ALPHABET', gas.ctx);
+  for (const char of '0O1IL') assert.ok(!alphabet.includes(char), `字母表不該有 ${char}`);
+  assert.equal(alphabet.length, 36 - 5);
+
+  // 內建瀏覽器提醒：不說「登入會失敗」（看得到這頁就已經登入了），講之後重新登入可能卡住。
+  assert.ok(!student.includes('登入可能會失敗'));
+  assert.match(student, /之後如果被要求重新登入，可能會卡住/);
+  assert.match(student, /If you’re asked to sign in again later, it may get stuck/);
+  const script = student.match(/<script>([\s\S]*?)<\/script>/)[1];
+  for (const [ua, shown] of [
+    ['Mozilla/5.0 (iPhone) Line/14.1.0', true], ['Mozilla/5.0 [FBAN/FBIOS;FBAV/450.0]', true],
+    ['Mozilla/5.0 (Linux; Android 14) Instagram 320.0', true], ['Mozilla/5.0 (iPhone) Version/17.0 Mobile Safari/604.1', false],
+  ]) assert.equal(inAppWarningShown(script, ua), shown, ua);
+});
+
+function inAppWarningShown(script, userAgent) {
+  const elements = {};
+  const el = (id) => (elements[id] ??= {
+    id, value: '', hidden: true, dataset: {}, listeners: {},
+    addEventListener(name, fn) { this.listeners[name] = fn; }, replaceChildren() {}, remove() {}, select() {},
+  });
+  const sandbox = {
+    document: { getElementById: el, createElement: () => ({ append() {} }), createDocumentFragment: () => ({ append() {} }) },
+    navigator: { userAgent }, setTimeout, clearTimeout,
+    google: { script: { run: {}, url: { getLocation() {} } } },
+  };
+  vm.createContext(sandbox);
+  el('initial-result').value = JSON.stringify({ kind: 'manual' });
+  vm.runInContext(script, sandbox);
+  return el('inapp-warning').hidden === false;
+}
