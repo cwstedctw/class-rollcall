@@ -224,7 +224,12 @@
         <button type="button" id="top-up" class="primary" hidden></button>
         <button type="button" id="show-roster" aria-expanded="false" aria-controls="roster">看名單 <span class="en" lang="en">View roster</span></button>
       </div>
-      <section id="roster" class="card stack" aria-label="點名名單 Roster" hidden></section>
+      <section id="roster" class="card stack" aria-label="點名名單 Roster" hidden>
+        <div class="actions">
+          <button type="button" id="absent-only" aria-pressed="false">只看未到 <span class="en" lang="en">Absent only</span></button>
+        </div>
+        <div id="roster-groups" class="stack"></div>
+      </section>
     </section>
 
     <dialog id="roster-confirm" class="card" aria-labelledby="roster-confirm-title">
@@ -271,6 +276,8 @@
     const qr = byId('qr');
     let active = null;
     let rosterVisible = false;
+    let absentOnly = false;
+    let rosterEntries = [];
     let working = false;
     let syncing = false;
     let pollError = false;
@@ -461,10 +468,21 @@
       if (countdown.textContent !== display) countdown.textContent = display;
     }
 
+    function setAbsentOnly(value) {
+      absentOnly = value;
+      const button = byId('absent-only');
+      button.setAttribute('aria-pressed', String(value));
+      button.classList.toggle('primary', value);
+    }
+
     function setRosterVisible(visible) {
       rosterVisible = visible;
       byId('roster').hidden = !visible;
-      if (!visible) byId('roster').replaceChildren();
+      if (!visible) {
+        rosterEntries = [];
+        byId('roster-groups').replaceChildren();
+        setAbsentOnly(false);
+      }
       const button = byId('show-roster');
       if (visible) setBi(button, '關閉名單', 'Hide roster'); else setBi(button, '看名單', 'View roster');
       button.setAttribute('aria-expanded', String(visible));
@@ -574,15 +592,22 @@
       setBi(byId('top-up'), '把這 ' + session.upgradeCount + ' 位補成 1', 'Set these ' + session.upgradeCount + ' to 1');
     }
 
+    function renderRoster() {
+      const groups = absentOnly
+        ? [rosterGroup(['未到', 'Absent'], rosterEntries.filter(entry => !entry.present))]
+        : [
+            rosterGroup(['已到', 'Present'], rosterEntries.filter(entry => entry.present)),
+            rosterGroup(['未到', 'Absent'], rosterEntries.filter(entry => !entry.present))
+          ];
+      byId('roster-groups').replaceChildren(...groups);
+    }
+
     async function loadRoster() {
       const id = active.id;
       const result = await rpc('sessionRoster', id);
       if (!rosterVisible || active?.id !== id) return;
-      const entries = result.list;
-      byId('roster').replaceChildren(
-        rosterGroup(['已到', 'Present'], entries.filter(entry => entry.present)),
-        rosterGroup(['未到', 'Absent'], entries.filter(entry => !entry.present))
-      );
+      rosterEntries = result.list;
+      renderRoster();
     }
 
     function rosterGroup([zh, en], entries) {
@@ -663,6 +688,10 @@
     byId('top-up').addEventListener('click', () => action(async () => {
       showSession(await rpc('applyTopUp', active.id));
     }));
+    byId('absent-only').addEventListener('click', () => {
+      setAbsentOnly(!absentOnly);
+      renderRoster();
+    });
     const rosterConfirmation = byId('roster-confirm');
     byId('show-roster').addEventListener('click', () => {
       if (rosterVisible) {

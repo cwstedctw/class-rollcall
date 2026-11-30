@@ -1380,3 +1380,12 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+test('Issue #15：老師頁名單區有「只看未到」中英並列切換按鈕與篩選邏輯', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.ok(teacher.includes('只看未到'), '老師頁少了「只看未到」');
+  assert.ok(teacher.includes('Absent only'), '老師頁少了「Absent only」');
+  assert.match(teacher, /id="absent-only"/, '老師頁少了 id="absent-only" 切換按鈕');
+  assert.match(teacher, /absentOnly/, '老師頁少了 absentOnly 篩選狀態');
+});
