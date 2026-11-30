@@ -222,6 +222,7 @@
       </div>
       <div id="closed" class="card stack" hidden>
         <h3>點名已結束 <span class="en" lang="en">Roll call closed</span></h3>
+        <p id="closed-time"></p>
         <p id="closed-attendance"></p>
         <p id="write-result" role="status"></p>
         <p id="closed-roster-hint">如需手動補登或取消出席，請展開下方名單。
@@ -470,11 +471,15 @@
       drawQR();
     }
 
-    // 投影頁：設了分鐘數就大字倒數，不限就寫「開到今天 24:00」；兩種都顯示開始時間（台北時間，規格 5.7 第 7 點）。
+    // 投影頁：設了分鐘數就大字倒數並顯示開始與結束時間，不限就寫「開到今天 24:00」（台北時間）。
     function showStarted(session) {
-      const time = taipeiClock.format(new Date(session.openedAtMs));
-      if (session.durationMin > 0) setBi(byId('started'), '開始時間 ' + time, 'Started at ' + time);
-      else setBi(byId('started'), '開始時間 ' + time + '・開到今天 24:00', 'Started at ' + time + ' · open until midnight');
+      const startTime = taipeiClock.format(new Date(session.openedAtMs));
+      if (session.durationMin > 0) {
+        const closeTime = taipeiClock.format(new Date(session.closesAtMs));
+        setBi(byId('started'), '開始時間 ' + startTime + '・結束時間 ' + closeTime, 'Started at ' + startTime + ' · Closes at ' + closeTime);
+      } else {
+        setBi(byId('started'), '開始時間 ' + startTime + '・開到今天 24:00', 'Started at ' + startTime + ' · open until midnight');
+      }
     }
 
     function updateClock() {
@@ -605,6 +610,8 @@
       updateClock();
 
       byId('code').textContent = '';
+      const endedAt = taipeiClock.format(new Date(session.closesAtMs));
+      setBi(byId('closed-time'), '結束時間 ' + endedAt, 'Closed at ' + endedAt);
       setBi(byId('closed-attendance'), ...attendance);
       setBi(byId('write-result'), ...writeOutcome(session));
       const rows = session.mismatches?.length
