@@ -397,7 +397,9 @@ function sessionRoster(sessionId) {
   const { roster, checkins } = sessionRecords_(session);
   const cancellations = new Map();
   checkins.forEach(entry => {
-    if (entry.status === '老師取消') cancellations.set(entry.sid, entry);
+    if (entry.status === '老師取消' || entry.status === '缺席' || entry.status === '請假') {
+      cancellations.set(entry.sid, entry);
+    }
   });
   const present = presentSet_(checkins);
   const list = roster.map(person => {
@@ -414,9 +416,20 @@ function sessionRoster(sessionId) {
   return { list, total: list.length, present: list.filter(person => person.present).length };
 }
 
-function teacherMark(sessionId, sid, present) {
+function teacherMark(sessionId, sid, statusOrPresent) {
   requireTeacher_();
-  if (typeof present !== 'boolean') throw new Error(bi_('請選擇出席或未到。', 'Choose present or absent.'));
+  const MANUAL_STATUS_PRESENT = { '出席': true, '遲到': true, '缺席': false, '請假': false };
+  let present;
+  let action;
+  if (typeof statusOrPresent === 'boolean') {
+    present = statusOrPresent;
+    action = present ? '老師補登' : '老師取消';
+  } else if (typeof statusOrPresent === 'string' && Object.prototype.hasOwnProperty.call(MANUAL_STATUS_PRESENT, statusOrPresent)) {
+    present = MANUAL_STATUS_PRESENT[statusOrPresent];
+    action = statusOrPresent;
+  } else {
+    throw new Error(bi_('請選擇出席或未到。', 'Choose present or absent.'));
+  }
   return locked_(() => {
     const session = requiredSession_(sessionId);
     if (sessionPhase_(session, Date.now()) === 'expired') collectSessionLocked_(session);
@@ -429,7 +442,6 @@ function teacherMark(sessionId, sid, present) {
     if (!student) throw new Error(bi_('找不到這位學生。', 'Student not found.'));
 
     const written = session.written;
-    const action = present ? '老師補登' : '老師取消';
     const log = sessionLogBook_(session);
     const checkinSheet = log.getSheetByName('簽到');
     const markedAt = Date.now();
