@@ -1380,3 +1380,18 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+test('學生掃描已結束的場次時，Student.html 會顯示結束時間（中英文並列）', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(5));
+  gas.advance(3 * 60_000);
+  close(gas, session);
+
+  const html = gas.as(mail('S0000002')).page({ s: session.id, k: session.code });
+  const result = pageResult(html);
+  assert.equal(result.kind, 'closed');
+  assert.equal(result.closeTime, '10:03:00');
+  assert.match(html, /result\.kind === 'closed' && result\.closeTime/);
+  assert.ok(html.includes('結束時間'), '學生頁少了「結束時間」');
+  assert.ok(html.includes('Closed at'), '學生頁少了「Closed at」');
+});
