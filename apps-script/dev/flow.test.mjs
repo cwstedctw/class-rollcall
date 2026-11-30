@@ -2339,7 +2339,7 @@ test('QA 複驗 A：快取不見之後學生再掃，結果照老師最後的決
   const kinds = ['S0000001', 'S0000002', 'S0000003', 'S0000004'].map((sid) => scan(gas, sid, view).kind);
   assert.deepEqual(kinds, ['cancelled', 'excused', 'duplicate', 'duplicate'], '學生拿到的結果跟老師的決定一致');
   assert.equal(studentRows(gas, session).length, before, '這四位都沒有多一列學生簽到');
-  // 再掃一次走快取（剛才那次已經把結果記回快取）
+  // 再掃一次（F1 之後照紀錄回答不寫回快取，所以這次又是照紀錄回答）
   assert.equal(scan(gas, 'S0000002', view).kind, 'excused');
   sync(gas, session);
   assert.deepEqual(column(grade(), col).slice(0, 4), [0, '請假', 1, 1]);
@@ -2433,12 +2433,13 @@ test('QA 複驗 D：名單開著時有學生簽到，輪詢之後名單重抓—
   const teacher = gas.as(TEACHER).page({});
   const pick = (re) => { const m = teacher.match(re); assert.ok(m, String(re)); return m[0]; };
   const source = [/async function pollTick\(\) \{[\s\S]*?\n    \}/, /function renderRoster\(\) \{[\s\S]*?\n    \}/,
-    /async function loadRoster\(\) \{[\s\S]*?\n    \}/].map(pick).join('\n');
+    /function loadRoster\(\) \{[\s\S]*?\n    \}/].map(pick).join('\n');   // F3 之後 loadRoster 不是 async 宣告
   const groups = [];
   const node = () => ({ replaceChildren() {}, dataset: {}, classList: { toggle() {} }, setAttribute() {} });
   const elements = {};
   const sandbox = {
-    working: false, pollError: false, rosterVisible: true, rosterRequest: 0, rosterStale: false,   // 後兩個是 E4 加的
+    working: false, pollError: false, rosterVisible: true, rosterStale: false,   // E4 加的
+    rosterLoading: null, rosterAgain: false, rosterRetries: 0,                   // F3 加的
     rosterEntries: [], rosterFilter: 'absent', rosterQuery: 'S000000',
     active: tick(gas, session),
     byId: (id) => (elements[id] ??= node()),
@@ -2567,12 +2568,14 @@ test('QA 複驗 E3：輪詢一直失敗時，間隔從 2 秒起逐次加倍、�
   assert.equal(g.pollFailures, 0);
 });
 
-function rosterSandbox(gas, session, rpc) {
+function rosterSandbox(gas, session, rpc, extra = {}) {
   const groups = [];
   const node = () => ({ replaceChildren() {}, dataset: {}, classList: { toggle() {} }, setAttribute() {}, querySelector: () => null });
   const elements = {};
-  const g = teacherFns(gas, ['pollTick', 'renderRoster', 'loadRoster'], {
-    working: false, pollError: false, rosterVisible: true, rosterRequest: 0, rosterStale: false,
+  const g = teacherFns(gas, ['pollTick', 'renderRoster', 'loadRoster', ...(extra.names || [])], {
+    working: false, pollError: false, rosterVisible: true, rosterStale: false,
+    rosterLoading: null, rosterAgain: false, rosterRetries: 0,
+    setTimeout: extra.setTimeout || setTimeout, clearTimeout() {},
     rosterEntries: [], rosterFilter: 'all', rosterQuery: '',
     active: tick(gas, session),
     byId: (id) => (elements[id] ??= node()),
@@ -2606,7 +2609,7 @@ test('QA 複驗 E4①：名單重抓失敗，下一輪輪詢就算筆數沒變�
   assert.ok(g.rosterEntries.find((entry) => entry.sid === 'S0000002').present, '名單是新的');
 });
 
-test('QA 複驗 E4②：兩次重抓的回應順序顛倒，較舊的回應晚到不會蓋掉較新的名單', async () => {
+test('QA 複驗 E4②（F3 改寫）：重抓進行中老師又改了狀態——不作廢進行中的那一份，等它回來再抓一次，最後畫面是較新的那一份', async () => {
   const { gas, bookId } = fresh();
   const session = start(gas, bookId, timed(10));
   const pending = [];
@@ -2616,12 +2619,15 @@ test('QA 複驗 E4②：兩次重抓的回應順序顛倒，較舊的回應晚�
   });
   const older = g.loadRoster();            // 第一次：S0000003 還沒到
   mark(gas, session, 'S0000003', '出席');
-  const newer = g.loadRoster();            // 第二次：老師剛補登完
+  const newer = g.loadRoster();            // 老師剛補登完又要求重抓：併進進行中的那一次
+  assert.equal(pending.length, 1, '同一時間只有一個重抓');
+  pending[0]();                            // 較舊的那一份回來
+  await settle(); await settle();
+  assert.equal(pending.length, 2, '回來之後再抓一次');
   pending[1]();
   await newer;
-  pending[0]();                            // 舊的回應晚到
   await older;
-  assert.equal(g.rosterEntries.find((entry) => entry.sid === 'S0000003').present, true, '畫面還是較新的那一份');
+  assert.equal(g.rosterEntries.find((entry) => entry.sid === 'S0000003').present, true, '畫面是較新的那一份');
 });
 
 test('QA 複驗 E4：重抓名單之後，鍵盤焦點回到原本那一位同學的同一顆按鈕', async () => {
@@ -2638,4 +2644,146 @@ test('QA 複驗 E4：重抓名單之後，鍵盤焦點回到原本那一位同�
   const page = gas.as(TEACHER).page({});
   assert.match(page, /button\.setAttribute\('data-sid', entry\.sid\);/);
   assert.match(page, /button\.setAttribute\('data-choice', labelZh\);/);
+});
+
+// ───────── QA 第四輪（立霧第三次複驗）：F1～F3 ─────────
+
+const cacheValue = (gas, key) => { const entry = gas.cache.get(key); return entry ? JSON.parse(entry.value) : undefined; };
+
+test('QA 複驗 F1：學生照紀錄回答的那一刻老師剛好標請假——學生這次看到舊的或新的都可以，下一次一定是請假，快取裡是老師的決定', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(10));
+  scan(gas, 'S0000001', session);
+  gas.cache.clear();
+  gas.advance(1000);
+  const code = tick(gas, session).code;
+  // 學生讀完紀錄之後的下一次讀快取，一回來就插入老師標請假（模擬「讀到空值之後、寫回之前」）。
+  let armed = false;
+  let fired = false;
+  const restore = onLogRead(gas, () => { armed = true; });
+  const wrap = (name) => {
+    const original = gas.ctx[name];
+    gas.ctx[name] = (...args) => {
+      const value = original(...args);
+      if (armed && !fired) {
+        fired = true;
+        gas.as(TEACHER).call('teacherMark', session.id, 'S0000001', '請假');
+        gas.as(mail('S0000001'));
+      }
+      return value;
+    };
+    return () => { gas.ctx[name] = original; };
+  };
+  const unwrapGet = wrap('cacheGet_');
+  const unwrapAll = wrap('cacheGetAll_');
+  const result = gas.as(mail('S0000001')).call('checkInByCode', code);
+  unwrapGet(); unwrapAll(); restore();
+  assert.ok(fired, '老師的操作真的插在學生讀完紀錄之後');
+  assert.ok(['duplicate', 'excused'].includes(result.kind), `這一次：${result.kind}`);
+  assert.equal(cacheValue(gas, `teacher_${session.id}:S0000001`), 'excused', '快取裡是老師的決定');
+  assert.equal(cacheValue(gas, `checkin_${session.id}:S0000001`), undefined, '學生這條路照紀錄回答時沒有寫快取');
+  assert.equal(scan(gas, 'S0000001', tick(gas, session)).kind, 'excused', '下一次再掃一定是請假');
+  assert.equal(stateOf(gas, session, 'S0000001').state, '請假');
+});
+
+test('QA 複驗 F1：快取不見的學生連掃兩次，兩次都照紀錄回答、紀錄沒有多一列，學生這條路不寫快取', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(10));
+  scan(gas, 'S0000001', session);
+  mark(gas, session, 'S0000002', '缺席');
+  gas.cache.clear();
+  const before = studentRows(gas, session).length;
+  const view = tick(gas, session);
+  for (let round = 0; round < 2; round++) {
+    gas.advance(1000);
+    assert.equal(scan(gas, 'S0000001', view).kind, 'duplicate');
+    assert.equal(scan(gas, 'S0000002', view).kind, 'cancelled');
+    assert.equal(cacheValue(gas, `checkin_${session.id}:S0000001`), undefined, '照紀錄回答時不寫回快取');
+    assert.equal(cacheValue(gas, `checkin_${session.id}:S0000002`), undefined);
+  }
+  assert.equal(studentRows(gas, session).length, before, '沒有多記');
+});
+
+test('QA 複驗 F2：同一位學生兩筆紀錄、較早到的那筆比較晚寫入——累計遲到與名單的判定一致（照時間排序）', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, { durationMin: 30, rotateSec: 0, lateAfterMin: 1 });
+  const sheet = gas.books.get(gas.props.get('LOG_SHEET_ID')).getSheetByName('簽到');
+  // 兩個請求幾乎同時：10:01:30 到的（遲到）先寫進去，10:00:30 到的（準時）晚一點才寫進去。
+  const row = (secs, status) => [new Date(NOW + secs * 1000), session.id, '假課程・課堂點名', TODAY, 'S0000001', '假學生 1', status, '手動碼'];
+  const bookName = JSON.parse(gas.props.get('sess_' + session.id)).bookName;
+  sheet.appendRow(row(90, '遲到').map((v, i) => (i === 2 ? bookName : v)));
+  sheet.appendRow(row(30, '準時').map((v, i) => (i === 2 ? bookName : v)));
+  const state = stateOf(gas, session, 'S0000001').state;
+  const rows = sheet.data.slice(1).filter((r) => r && r[1]);
+  const totals = vm.runInContext('attendanceTotals_', gas.ctx)(rows, bookName, 'S0000001');
+  assert.equal(totals.totalCount, 1);
+  assert.equal(totals.lateCount, state === '遲到' ? 1 : 0, `名單判「${state}」，累計遲到要跟著一致`);
+});
+
+test('QA 複驗 F3①：每次重抓都比輪詢慢，名單還是會更新到最新，不會一直被新請求作廢', async () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(10));
+  const pending = [];
+  const { g } = rosterSandbox(gas, session, (name, ...args) => {
+    const value = gas.as(TEACHER).call(name, ...args);
+    if (name !== 'sessionRoster') return Promise.resolve(value);
+    return new Promise((resolve) => pending.push(() => resolve(value)));
+  });
+  const present = () => g.rosterEntries.filter((entry) => entry.present).map((entry) => entry.sid);
+  const first = g.loadRoster();
+  pending.shift()();
+  await first;
+  const sids = ['S0000002', 'S0000003', 'S0000004', 'S0000005'];
+  for (let round = 0; round < sids.length; round++) {
+    scan(gas, sids[round], session);
+    await g.pollTick();                    // 每一輪都發現有新紀錄，這時上一份重抓還沒回來
+    await settle();
+    if (round > 0) {
+      pending.shift()();                   // 上一輪送出的那一份現在才回來
+      await settle(); await settle();
+      for (const earlier of sids.slice(0, round)) {
+        assert.ok(present().includes(earlier), `第 ${round + 1} 輪：畫面要已經看得到 ${earlier}，不能一直停在舊的`);
+      }
+    }
+  }
+  while (pending.length) { pending.shift()(); await settle(); await settle(); }
+  assert.deepEqual(present(), sids, '最後畫面是最新的');
+  assert.equal(g.rosterLoading, null, '沒有卡著的重抓');
+});
+
+test('QA 複驗 F3②：已結束的場次重抓名單失敗，隔幾秒自己再試；試到上限就在名單區顯示中英並列的提示', async () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(10));
+  close(gas, session);
+  const timers = [];
+  let failures = 99;
+  const shown = [];
+  const { g, elements } = rosterSandbox(gas, session, async (name, ...args) => {
+    if (name === 'sessionRoster' && failures-- > 0) throw new Error('讀不到');
+    return gas.as(TEACHER).call(name, ...args);
+  }, { names: ['scheduleRosterRetry'], setTimeout: (fn, ms) => { timers.push([fn, ms]); return timers.length; } });
+  g.setBi = (el, zh, en) => { shown.push([zh, en]); el.text = zh + ' ' + en; };
+  g.active = tick(gas, session);
+  await g.loadRoster().catch(() => {});
+  let tries = 1;
+  while (timers.length && tries < 10) {
+    const [fn] = timers.shift();
+    fn();
+    await settle(); await settle();
+    tries++;
+  }
+  assert.ok(tries > 1 && tries <= 5, `會自己再試、有上限（共試了 ${tries} 次）`);
+  assert.equal(elements['roster-error'].hidden, false, '試到上限就顯示提示');
+  assert.ok(shown.some(([zh, en]) => /關掉名單再打開/.test(zh) && /close the roster and open it again/i.test(en)));
+
+  // 中途成功就不顯示提示
+  failures = 1;
+  timers.length = 0;
+  elements['roster-error'].hidden = true;
+  g.rosterRetries = 0;
+  await g.loadRoster().catch(() => {});
+  timers.shift()[0]();
+  await settle(); await settle();
+  assert.equal(elements['roster-error'].hidden, true);
+  assert.equal(g.rosterStale, false);
 });

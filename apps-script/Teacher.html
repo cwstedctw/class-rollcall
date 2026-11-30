@@ -289,6 +289,7 @@
             <button type="button" id="roster-filter-absent" data-roster-filter="absent" aria-pressed="false">未到 <span class="en" lang="en">Absent</span></button>
           </div>
         </div>
+        <p id="roster-error" class="problem" role="alert" hidden></p>
         <div id="roster-groups" class="stack"></div>
       </section>
     </section>
@@ -354,8 +355,11 @@
     let rosterEntries = [];
     let rosterFilter = 'all';
     let rosterQuery = '';
-    let rosterRequest = 0;
+    // 名單重抓的狀態（立霧複驗 E4、F3）：進行中的那一次、等它回來要不要再抓一次、上次是不是沒抓成功、已經自己重試幾次。
+    let rosterLoading = null;
+    let rosterAgain = false;
     let rosterStale = false;
+    let rosterRetries = 0;
     let working = false;
     let syncing = false;
     let pollError = false;
@@ -629,7 +633,9 @@
       byId('roster').hidden = !visible;
       if (!visible) {
         rosterStale = false;
-        rosterRequest++;
+        rosterAgain = false;
+        rosterRetries = 0;
+        byId('roster-error').hidden = true;
         rosterEntries = [];
         rosterFilter = 'all';
         rosterQuery = '';
@@ -809,29 +815,63 @@
       byId('roster-groups').replaceChildren(...groups);
     }
 
-    // 名單重抓（立霧複驗 E4）：每次帶一個遞增的序號，回來時不是最新那一次就丟掉，舊的回應晚到不會蓋掉新的畫面；
-    // 抓失敗就記下 rosterStale，下一輪輪詢再試。重畫之後，鍵盤焦點回到原本那一位同學的同一顆按鈕。
-    async function loadRoster() {
-      const id = active.id;
-      const request = ++rosterRequest;
-      let result;
-      try {
-        result = await rpc('sessionRoster', id);
-      } catch (error) {
-        if (request === rosterRequest) rosterStale = true;
-        throw error;
+    // 名單重抓（立霧複驗 E4、F3）：同一時間只跑一個。進行中又有人要求（輪詢發現新紀錄、老師剛改完狀態），
+    // 就記下「等這次回來再抓一次」，不作廢進行中的那一份——不然回應比輪詢慢的時候，畫面會一直停在舊的。
+    // 抓失敗記下 rosterStale：場次開著時下一輪輪詢再試；已結束（沒有輪詢）就由 scheduleRosterRetry 自己再試。
+    // 重畫之後，鍵盤焦點回到原本那一位同學的同一顆按鈕。
+    function loadRoster() {
+      if (rosterLoading) {
+        rosterAgain = true;
+        return rosterLoading;
       }
-      if (request !== rosterRequest || !rosterVisible || active?.id !== id) return;
-      rosterStale = false;
-      const focused = document.activeElement;
-      const focusSid = focused && focused.getAttribute ? focused.getAttribute('data-sid') : null;
-      const focusChoice = focusSid ? focused.getAttribute('data-choice') : null;
-      rosterEntries = result.list;
-      renderRoster();
-      if (focusSid && focusChoice) {
-        const again = byId('roster-groups').querySelector('button[data-sid="' + focusSid + '"][data-choice="' + focusChoice + '"]');
-        if (again) again.focus();
+      rosterLoading = (async () => {
+        try {
+          do {
+            rosterAgain = false;
+            const id = active.id;
+            let result;
+            try {
+              result = await rpc('sessionRoster', id);
+            } catch (error) {
+              rosterStale = true;
+              scheduleRosterRetry();
+              throw error;
+            }
+            if (!rosterVisible || active?.id !== id) return;
+            rosterStale = false;
+            rosterRetries = 0;
+            byId('roster-error').hidden = true;
+            const focused = document.activeElement;
+            const focusSid = focused && focused.getAttribute ? focused.getAttribute('data-sid') : null;
+            const focusChoice = focusSid ? focused.getAttribute('data-choice') : null;
+            rosterEntries = result.list;
+            renderRoster();
+            if (focusSid && focusChoice) {
+              const again = byId('roster-groups').querySelector('button[data-sid="' + focusSid + '"][data-choice="' + focusChoice + '"]');
+              if (again) again.focus();
+            }
+          } while (rosterAgain && rosterVisible);
+        } finally {
+          rosterLoading = null;
+        }
+      })();
+      return rosterLoading;
+    }
+
+    // 已結束的場次沒有輪詢：名單重抓失敗就自己隔幾秒（3、6、9 秒）再試，最多 3 次；
+    // 還是不行就在名單區請老師關掉名單再打開（立霧複驗 F3）。開著的場次交給輪詢重試。
+    function scheduleRosterRetry() {
+      if (!rosterVisible || active?.status === 'open') return;
+      if (rosterRetries >= 3) {
+        const note = byId('roster-error');
+        setBi(note, '名單更新不了，請關掉名單再打開。', 'Couldn’t refresh the roster. Please close the roster and open it again.');
+        note.hidden = false;
+        return;
       }
+      rosterRetries++;
+      setTimeout(() => {
+        if (rosterVisible && rosterStale && !rosterLoading) loadRoster().catch(() => {});
+      }, 3000 * rosterRetries);
     }
 
     function rosterGroup([zh, en], entries) {
