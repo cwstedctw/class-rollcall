@@ -1380,3 +1380,11 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+test('QR 多久換一次自訂秒數：45 秒可開場，4 秒與 3601 秒被擋', () => {
+  const { gas, bookId } = fresh();
+  const s = start(gas, bookId, { rotateSec: 45, lateAfterMin: 0 });
+  assert.equal(s.rotateSec, 45);
+  assert.throws(() => start(gas, bookId, { rotateSec: 4, lateAfterMin: 0 }));
+  assert.throws(() => start(gas, bookId, { rotateSec: 3601, lateAfterMin: 0 }));
+});
