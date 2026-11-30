@@ -895,7 +895,8 @@ function hmac_(message, secret) {
 function sessionView_(s, count) {
   const now = Date.now();
   const open = sessionPhase_(s, now) === 'open';
-  const code = open ? codeFor_(s, windowIndex_(now, s.openedAtMs, s.rotateSec), hmac_) : '';
+  const codeWindow = windowIndex_(now, s.openedAtMs, s.rotateSec);
+  const code = open ? codeFor_(s, codeWindow, hmac_) : '';
   // QR 用通用網址：帶網域的網址遇到非東華帳號會被 Google 擋在外面，學生看不到我們的說明。
   const base = publicUrls_(serviceUrl_()).generic;
   const join = base.includes('?') ? '&' : '?';
@@ -921,6 +922,8 @@ function sessionView_(s, count) {
     // 今天收起來的場次可以「重新開放點名」（規格 5.7 第 6 點）。
     canReopen: s.status === 'closed' && s.date === taipeiDate_(now),
     rotateSec: s.rotateSec, lateAfterMin: s.lateAfterMin, code,
+    // 這一組碼的時窗什麼時候結束（立霧複驗 C）：老師頁的倒數算到這裡，時窗一結束就再要一次碼。不換碼＝0。
+    codeEndsAtMs: open && s.rotateSec > 0 ? s.openedAtMs + (codeWindow + 1) * s.rotateSec * 1000 : 0,
     qrUrl: open && base ? base + join + 's=' + encodeURIComponent(s.id) + '&k=' + encodeURIComponent(code) : '',
     status: s.status, written: s.written, rosterCount: s.rosterCount, presentCount,
     upgradeCount: s.upgradeCount || 0, warning: s.warning || '', mismatches: s.mismatches || [],

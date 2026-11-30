@@ -2385,3 +2385,43 @@ test('QA 複驗 B：結束後老師改狀態，重新開放後學生拿到的是
   assert.equal(stateOf(gas, again, 'S0000001').state, '出席');
   assert.equal(stateOf(gas, again, 'S0000002').state, '請假');
 });
+
+function teacherHelpers(gas) {
+  const teacher = gas.as(TEACHER).page({});
+  const pick = (re, what) => { const m = teacher.match(re); assert.ok(m, `老師頁少了 ${what}`); return m[0]; };
+  const source = [
+    pick(/const POLL_INTERVAL_MS = \d+;/, 'POLL_INTERVAL_MS'), pick(/const IDLE_POLL_MS = \d+;/, 'IDLE_POLL_MS'),
+    pick(/function nextPollDelay\([\s\S]*?\n    \}/, 'nextPollDelay'), pick(/function codeSecondsLeft\([\s\S]*?\n    \}/, 'codeSecondsLeft'),
+  ].join('\n');
+  const sandbox = {};
+  vm.runInNewContext(source + '\nthis.nextPollDelay = nextPollDelay; this.codeSecondsLeft = codeSecondsLeft;', sandbox);
+  return sandbox;
+}
+
+test('QA 複驗 C：QR 自訂秒數很短、老師頁又閒置時，畫面上的碼在它顯示的整段期間後端都收；倒數算的是畫面上這一組碼', () => {
+  for (const rotateSec of [5, 7, 20, 60]) {
+    const { gas, bookId } = fresh();
+    const { nextPollDelay, codeSecondsLeft } = teacherHelpers(gas);
+    const first = start(gas, bookId, { durationMin: 0, rotateSec, lateAfterMin: 0 });
+    const LATENCY = 800;   // 老師頁要碼到畫面更新的時間（假設）
+    let view = first;
+    for (let round = 0; round < 40; round++) {
+      // 這一組碼從現在（回應剛到）開始顯示，直到下一次回應到達
+      const shownFrom = gas.now();
+      const window = (view.codeEndsAtMs - first.openedAtMs) / (rotateSec * 1000) - 1;
+      assert.ok(Number.isInteger(window) && window >= 0, `codeEndsAtMs 對得上時窗（${rotateSec} 秒）`);
+      assert.equal(codeSecondsLeft(view, shownFrom), Math.max(0, Math.ceil((view.codeEndsAtMs - shownFrom) / 1000)),
+        '倒數＝畫面上這一組碼的時窗還剩幾秒');
+      const delay = nextPollDelay(view, view.serverNowMs, true);   // 閒置中（10 秒那一檔）
+      const shownUntil = shownFrom + delay + LATENCY;
+      const stored = JSON.parse(gas.props.get('sess_' + first.id));
+      for (const at of [shownFrom, shownUntil - 1]) {
+        assert.equal(gas.ctx.checkCode_(view.code, stored, at, gas.ctx.hmac_).ok, true,
+          `${rotateSec} 秒輪換：畫面上的碼在 +${at - first.openedAtMs} 毫秒時要收`);
+      }
+      gas.setNow(shownFrom + delay);
+      view = tick(gas, first);
+      gas.setNow(gas.now() + LATENCY);
+    }
+  }
+});

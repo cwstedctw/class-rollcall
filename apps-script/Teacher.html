@@ -581,15 +581,32 @@
       }
     }
 
+    // 畫面上這一組碼的時窗還剩幾秒（立霧複驗 C）：用伺服器給的 codeEndsAtMs，不自己從開始時間推，
+    // 這樣倒數跟畫面上的碼一定是同一組。
+    function codeSecondsLeft(view, nowMs) {
+      return Math.max(0, Math.ceil((view.codeEndsAtMs - nowMs) / 1000));
+    }
+
+    // 下一次向伺服器要畫面資料（含新的碼）要等多久（立霧複驗 C）。
+    // 平常 2 秒、閒置 10 秒；但 QR 有在換的話，這一組碼的時窗一結束就要（多等 300 毫秒，確定伺服器已經換到下一組），
+    // 閒置時也一樣。QR 自訂成很短的秒數時，畫面上的碼才不會落後到後端不收。
+    function nextPollDelay(view, nowMs, idle) {
+      const base = idle ? IDLE_POLL_MS : POLL_INTERVAL_MS;
+      if (!view || view.status !== 'open' || !(view.codeEndsAtMs > 0)) return base;
+      return Math.max(250, Math.min(base, view.codeEndsAtMs - nowMs + 300));
+    }
+
+    function estimatedServerNow() {
+      return active ? active.serverNowMs + performance.now() - clockAt : 0;
+    }
+
     function updateClock() {
-      const estimatedNow = active ? active.serverNowMs + performance.now() - clockAt : 0;
+      const estimatedNow = estimatedServerNow();
       const codeRefresh = byId('code-refresh');
-      const rotating = active?.status === 'open' && active.rotateSec > 0;
+      const rotating = active?.status === 'open' && active.codeEndsAtMs > 0;
       codeRefresh.hidden = !rotating;
       if (rotating) {
-        const intervalMs = active.rotateSec * 1000;
-        const elapsedMs = Math.max(0, estimatedNow - active.openedAtMs);
-        const seconds = Math.ceil((intervalMs - elapsedMs % intervalMs) / 1000);
+        const seconds = codeSecondsLeft(active, estimatedNow);
         const zh = '簽到碼 ' + seconds + ' 秒後更新';
         const en = 'Code refreshes in ' + seconds + 's';
         // 每 250 毫秒跑一次：字有變才重寫，跟「剩餘時間」同一套（螢幕閱讀器才不會一直被打斷）。
@@ -974,7 +991,7 @@
     let pollTimer = 0;
     let polling = false;
     function pollDelay() {
-      return performance.now() - lastChangeAt >= IDLE_AFTER_MS ? IDLE_POLL_MS : POLL_INTERVAL_MS;
+      return nextPollDelay(active, estimatedServerNow(), performance.now() - lastChangeAt >= IDLE_AFTER_MS);
     }
     function schedulePoll(delay = pollDelay()) {
       clearTimeout(pollTimer);
