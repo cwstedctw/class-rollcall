@@ -106,6 +106,30 @@ function rosterFromRows_(rows) {
   return { list, dup: [...dup] };
 }
 
+/**
+ * Issue #24：學生這門課累計出席幾場、其中遲到幾場。
+ * rows＝紀錄表「簽到」分頁的資料列（不含表頭）：時間、場次ID、成績簿名稱、日期、學號、姓名、狀態、來源。
+ * 每一場分開用 presentSet_ 判斷，所以老師取消、老師補登都照最後的決定算；老師補登算出席、不算遲到。
+ */
+function attendanceTotals_(rows, bookName, sid) {
+  const target = normSid_(sid);
+  const bySession = {};
+  for (const row of rows) {
+    if (String(row[2]) !== String(bookName) || normSid_(row[4]) !== target) continue;
+    const id = String(row[1]);
+    (bySession[id] = bySession[id] || []).push({ sid: row[4], status: row[6] });
+  }
+  let totalCount = 0;
+  let lateCount = 0;
+  Object.keys(bySession).forEach(id => {
+    const record = presentSet_(bySession[id])[target];
+    if (!record) return;
+    totalCount += 1;
+    if (record.status === '遲到') lateCount += 1;
+  });
+  return { totalCount, lateCount };
+}
+
 function presentSet_(checkins) {
   const present = {};
   const cancelled = new Set();
