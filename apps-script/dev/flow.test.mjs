@@ -3318,3 +3318,31 @@ test('QA I：用過就作廢——同一位學生之後再送走「已經簽到�
   const passes = [...gas.cache.entries()].filter(([key]) => key.startsWith('locpass_'));
   for (const [, entry] of passes) assert.ok(!/25\.|121\./.test(entry.value), '通行紀錄裡只放時間，不放座標');
 });
+
+test('QA J1：驗過通行紀錄之後、寫入之前，老師剛好結束又重新開放——舊的通行紀錄不能記成簽到成功', () => {
+  const { gas, bookId } = fresh();
+  const session = gas.as(TEACHER).call('startSession', bookId, { durationMin: 30, rotateSec: 5, lateAfterMin: 0 }, FENCE);
+  const first = firstSend(gas, 'S0000001', session);
+  assert.equal(first.kind, 'locationRequired');
+  gas.advance(10_000);
+  const original = gas.ctx.locationPass_;
+  let fired = false;
+  gas.ctx.locationPass_ = (...args) => {
+    const pass = original(...args);
+    if (pass && !fired) {
+      fired = true;
+      gas.as(TEACHER).call('closeSession', session.id);
+      gas.advance(1000);
+      gas.as(TEACHER).call('startSession', bookId, { durationMin: 30, rotateSec: 5, lateAfterMin: 0 }, null);
+      gas.as(mail('S0000001'));
+    }
+    return pass;
+  };
+  const result = secondSend(gas, 'S0000001', first, INSIDE);
+  gas.ctx.locationPass_ = original;
+  assert.ok(fired, '老師的結束與重新開放真的插在驗過通行紀錄之後');
+  assert.notEqual(result.kind, 'success', `舊的通行紀錄不能用（拿到 ${result.kind}）`);
+  assert.equal(result.kind, 'wrong', '照一般驗碼走：舊碼在重新開放後不收');
+  assert.equal(studentRows(gas, session).length, 0, '沒有記下出席');
+  assert.equal(stateOf(gas, session, 'S0000001').state, '');
+});

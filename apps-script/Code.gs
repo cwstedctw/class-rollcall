@@ -719,17 +719,22 @@ function locationPassKey_(id, sid) {
   return 'locpass_' + id + ':' + sid;
 }
 
-function rememberLocationPass_(session, sid, timeMs, source) {
-  if (locationPass_(session, sid, timeMs)) return;   // 已經有還沒過期的：留著第一次的時間
-  cachePut_(locationPassKey_(session.id, sid), { t: timeMs, src: source }, LOCATION_PASS_SEC_);
+// 這一場「這一次開放」的序號：開場時是開始時間，每次重新開放換成重新開放的時間（立霧複驗 J1）。
+function openingOf_(session) {
+  return session.reopenedAtMs || session.openedAtMs;
 }
 
+function rememberLocationPass_(session, sid, timeMs, source) {
+  if (locationPass_(session, sid, timeMs)) return;   // 已經有還沒過期的：留著第一次的時間
+  cachePut_(locationPassKey_(session.id, sid), { t: timeMs, src: source, o: openingOf_(session) }, LOCATION_PASS_SEC_);
+}
+
+// 驗通行紀錄：要是這一次開放拿到的（開放序號相同），而且還沒過期。寫入前重讀場次時用同一個開放序號再比一次。
 function locationPass_(session, sid, nowMs) {
   const pass = cacheGet_(locationPassKey_(session.id, sid));
-  if (!pass || !Number.isFinite(pass.t)) return null;
-  const startedAt = session.reopenedAtMs || session.openedAtMs;
-  if (pass.t < startedAt || nowMs - pass.t > LOCATION_PASS_SEC_ * 1000) return null;
-  return { t: pass.t, src: pass.src === '手動碼' ? '手動碼' : 'QR' };
+  if (!pass || !Number.isFinite(pass.t) || pass.o !== openingOf_(session)) return null;
+  if (nowMs - pass.t > LOCATION_PASS_SEC_ * 1000) return null;
+  return { t: pass.t, src: pass.src === '手動碼' ? '手動碼' : 'QR', opening: pass.o };
 }
 
 // 一次往返拿好幾個快取值（學生簽到那條路每省一次往返約 0.02–0.05 秒）。拿不到的鍵不會出現在結果裡。
@@ -1088,7 +1093,7 @@ function checkInForSession_(email, id, code, location) {
   const sid = sidFromEmail_(email);
   if (!sid) return studentResult_('unauthorized');
 
-  const session = readSession_(id);
+  let session = readSession_(id);
   const now = Date.now();
   if (!session || sessionPhase_(session, now) !== 'open') return closedResult_(session);
   // 帶位置的第二次送出（QA 第 I 輪）：這位學生在這一場有還沒過期的通行紀錄，就不重驗碼、不算打錯，
@@ -1096,9 +1101,15 @@ function checkInForSession_(email, id, code, location) {
   if (location != null && session.geofence) {
     const pass = locationPass_(session, sid, now);
     if (pass) {
-      const passed = recordStudentCheckin_(session, email, sid, pass.src, pass.t, location);
-      if (passed.kind === 'locationRequired') Object.assign(passed, { sessionId: id, code: cleanCode_(code) });
-      return passed;
+      // 寫入前重讀場次時也要核對開放序號（立霧複驗 J1）；對不上回 null，就當作沒有通行紀錄，往下照一般驗碼。
+      const passed = recordStudentCheckin_(session, email, sid, pass.src, pass.t, location, pass.opening);
+      if (passed) {
+        if (passed.kind === 'locationRequired') Object.assign(passed, { sessionId: id, code: cleanCode_(code) });
+        return passed;
+      }
+      staleProps_();
+      session = readSession_(id);
+      if (!session || sessionPhase_(session, Date.now()) !== 'open') return closedResult_(session);
     }
     // 通行紀錄剛用過（已經簽到）或老師標過狀態：照結果回答，不重驗那個舊碼。
     const known = cacheGetAll_([checkinCacheKey_(id, sid), teacherCacheKey_(id, sid)]);
@@ -1119,7 +1130,8 @@ function checkInForSession_(email, id, code, location) {
 // 後面讀紀錄、讀名冊花掉的時間不會讓剛好在門檻前掃到的人變成遲到。「場次還開著嗎」仍照寫入當下判斷。
 // location＝學生的瀏覽器回報的位置（這一場有勾位置檢查才用得到），只拿來比對，不寫進任何地方。
 // 位置只擋「要新記一列出席」的那一步：快取或紀錄裡已經有結果的（已簽到、老師標的狀態）照結果回答，不問位置。
-function recordStudentCheckin_(session, email, sid, source, arrivedAt = Date.now(), location = null) {
+// passOpening：用通行紀錄送來的才有，是通行紀錄拿到時那一次開放的序號；寫入前重讀場次對不上就回 null（立霧複驗 J1）。
+function recordStudentCheckin_(session, email, sid, source, arrivedAt = Date.now(), location = null, passOpening = null) {
   const key = checkinCacheKey_(session.id, sid);
   const teacherKey = teacherCacheKey_(session.id, sid);
   const wrongKey = wrongCodeKey_(session.id, sid);
@@ -1180,6 +1192,7 @@ function recordStudentCheckin_(session, email, sid, source, arrivedAt = Date.now
   const fresh = readSession_(session.id);
   const checkedAt = arrivedAt;
   if (!fresh || sessionPhase_(fresh, Date.now()) !== 'open') return closedResult_(fresh);
+  if (passOpening != null && openingOf_(fresh) !== passOpening) return null;
   const status = student ? arrivalStatus_(fresh, checkedAt) : '不在名冊';
   appendCheckin_(sheet, fresh, sid, student ? student.name : '', status, source, checkedAt);
 
