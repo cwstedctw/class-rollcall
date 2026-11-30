@@ -121,6 +121,7 @@
       <label for="code">輸入投影幕上的 6 碼 <span class="en" lang="en">Enter the 6-character code on the screen</span></label>
       <input id="code" name="code" type="text" size="6" inputmode="text"
         autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+      <p class="small">6 碼英數字，不包含 0、O、1、I、L。 <span class="en" lang="en">6 letters or digits (0, O, 1, I, and L are never used).</span></p>
       <button id="submit" type="submit">簽到 <span class="en" lang="en">Check in</span></button>
       <p id="pending" role="status" hidden>簽到處理中… <span class="en" lang="en">Checking you in…</span></p>
     </form>
@@ -153,6 +154,7 @@
       closed: {title: ['這場點名已經結束', 'This roll call has closed'], message: ['現在已經不能簽到。需要補登請當面找老師。', 'Check-in is no longer open. If you need to be marked present, talk to your teacher in person.']},
       stale: {title: ['這個連結是舊的', 'This link is out of date'], message: ['請輸入投影幕上的 6 碼。', 'Enter the 6-character code on the screen.'], allowManual: true},
       wrong: {title: ['QR 過期或簽到碼有誤', 'QR expired or wrong code'], message: ['請重新掃投影幕上的 QR，或在下方輸入 6 碼。', 'Scan the QR on the screen again, or enter the 6-character code below.'], allowManual: true},
+      format: {title: ['簽到碼格式不對', 'Invalid code format'], message: ['請輸入 6 碼英數字（不包含 0、O、1、I、L）。', 'Enter the 6-character code on the screen (0, O, 1, I, and L are never used).'], allowManual: true},
       duplicate: {title: ['你已經簽到了', 'Already checked in'], tone: 'good'},
       cancelled: {title: ['老師已將你這堂改為未到，請當面找老師。', 'Your teacher marked you absent for this class. Please talk to your teacher in person.'], tone: 'alert'},
       notInRoster: {title: ['你不在這門課的名冊上', 'You’re not on this course’s roster'], message: ['已記下來，請下課找老師。', 'We’ve noted it. Please see your teacher after class.']},

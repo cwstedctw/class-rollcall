@@ -51,13 +51,15 @@ function checkInByCode(code) {
 
     const now = Date.now();
     const open = openSessions_().filter(s => sessionPhase_(s, now) === 'open');
-    const matches = open.filter(s => checkCode_(code, s, now, hmac_).ok);
+    const checks = open.map(s => ({ session: s, check: checkCode_(code, s, now, hmac_) }));
+    const matches = checks.filter(item => item.check.ok).map(item => item.session);
     if (matches.length > 1) return studentResult_('ambiguous');
     if (matches.length === 1) {
       matchedId = matches[0].id;
       return recordStudentCheckin_(matches[0], email, sid, '手動碼');
     }
     if (!open.length) return studentResult_('closed');
+    if (checks[0].check.reason === 'format') return studentResult_('format');
 
     let available = false;
     open.forEach(s => {
