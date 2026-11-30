@@ -53,8 +53,18 @@ function codeFor_(session, w, hmacFn) {
   return codeFromBytes_(hmacFn(session.id + ':' + w, session.secret));
 }
 
+/**
+ * 學生輸入的碼整理成比對用的樣子：全形英數字轉半形（中文輸入法切到全形打的 ＡＢ２３ＣＤ，QA 第 H 輪），
+ * 拿掉空白（含全形空白），轉大寫。學生頁送出前用同一套規則。
+ */
+function cleanCode_(input) {
+  return String(input ?? '')
+    .replace(/[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
+    .replace(/\s/g, '').toUpperCase();
+}
+
 function checkCode_(input, session, nowMs, hmacFn) {
-  const code = String(input ?? '').replace(/\s/g, '').toUpperCase();
+  const code = cleanCode_(input);
   if (code.length !== CODE_LEN || [...code].some(char => !CODE_ALPHABET.includes(char))) {
     return { ok: false, reason: 'format' };
   }

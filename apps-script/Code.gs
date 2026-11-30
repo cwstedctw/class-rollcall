@@ -31,11 +31,6 @@ function doGet(e) {
   if (viaQr) {
     result = studentRequest_(() => checkInForSession_(email, params.s, params.k));
   }
-  // 這一場（或掃到的不是開著的場次時，任何一場開著的）有開位置檢查：學生頁在輸入框上方先放說明，
-  // 送出手動碼之前先取位置（掃到過期 QR 改輸入手動碼時也一樣）。沒開的話這個欄位不出現。
-  if (sidFromEmail_(email) && result.kind !== 'locationRequired' && locationNeededForPage_(params.s)) {
-    result.requiresLocation = true;
-  }
   // 非東華帳號：附上「用東華帳號簽到」按鈕要去的網址（帶東華網域，Google 會挑或要求登入東華帳號）。
   if (result.kind === 'unauthorized') {
     result.switchUrl = switchUrl_(params);
@@ -64,7 +59,10 @@ function checkInByCode(code, location) {
     if (matches.length > 1) return studentResult_('ambiguous');
     if (matches.length === 1) {
       matchedId = matches[0].id;
-      return recordStudentCheckin_(matches[0], email, sid, '手動碼', now, location);
+      const recorded = recordStudentCheckin_(matches[0], email, sid, '手動碼', now, location);
+      // 比對到的這一場要位置、而且要新記一列（QA 第 H 輪）：把那一場與那個碼帶回學生頁，按了「確認位置並簽到」再送一次。
+      if (recorded.kind === 'locationRequired') Object.assign(recorded, { sessionId: matchedId, code: cleanCode_(code) });
+      return recorded;
     }
     if (!open.length) return studentResult_('closed');
     if (checks[0].check.reason === 'format') return studentResult_('format');
@@ -105,15 +103,6 @@ function geofenceFrom_(location) {
       'Set the radius to ' + LOCATION_RADIUS_.min + '–' + LOCATION_RADIUS_.max + ' metres.'));
   }
   return { lat, lon, radiusMeters: radius };
-}
-
-// 學生頁要不要先準備取位置：掃到的那一場開著就看那一場；不是的話（直接開網址、掃到過期或結束的場次），
-// 看現在有沒有任何一場開著的有勾位置檢查。
-function locationNeededForPage_(sessionId) {
-  const now = Date.now();
-  const scanned = readSession_(sessionId);
-  if (scanned && sessionPhase_(scanned, now) === 'open') return Boolean(scanned.geofence);
-  return openSessions_().some(s => sessionPhase_(s, now) === 'open' && s.geofence);
 }
 
 // 這一場有勾位置檢查時，比對學生的位置：沒帶位置回 locationRequired（學生頁會先取位置再送一次），
@@ -627,7 +616,8 @@ function createDemoBook() {
 
 function setup() {
   requireTeacher_();
-  return locked_(() => ({ id: logBook_(true).getId() }));
+  // 建好之後把連結一起給老師頁，「打開點名紀錄」馬上出現，不用重新整理（QA 第 H 輪）。
+  return locked_(() => ({ id: logBook_(true).getId(), logUrl: logSheetUrl_() }));
 }
 
 function include_(name) {
@@ -1076,7 +1066,7 @@ function checkInForSession_(email, id, code, location) {
   }
   const result = recordStudentCheckin_(session, email, sid, 'QR', now, location);
   // 掃 QR 進來、這一場要位置：把場次與碼帶回學生頁，學生按了按鈕、拿到位置後用 checkInForSessionByLocation 再送一次。
-  if (result.kind === 'locationRequired') Object.assign(result, { sessionId: id, code: String(code) });
+  if (result.kind === 'locationRequired') Object.assign(result, { sessionId: id, code: cleanCode_(code) });
   return result;
 }
 

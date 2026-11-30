@@ -141,8 +141,6 @@
       </div>
     </div>
     <form id="manual" hidden>
-      <p id="location-note" class="small" hidden>這一場會確認你是否在教室附近。按下簽到時，手機會問你是否允許使用位置；位置只用來比對，不會存下來。
-        <span class="en" lang="en">This roll call checks that you’re near the classroom. When you check in, your phone will ask to use your location. It’s only compared, never saved.</span></p>
       <label for="code">輸入投影幕上的 6 碼 <span class="en" lang="en">Enter the 6-character code on the screen</span></label>
       <input id="code" name="code" type="text" size="6" inputmode="text"
         autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-hint" required>
@@ -186,7 +184,12 @@
       '如果手機同時登入個人 Gmail，請改用只登入東華帳號的瀏覽器或無痕視窗，再掃一次。',
       'If your phone is also signed in to a personal Gmail, open a browser or private window signed in only to your NDHU account, then scan again.'
     ];
-    let requiresLocation = false;
+    // 要位置的那一場與那個碼（QA 第 H 輪）：任何一條路進到 locationRequired 都記在這裡，「確認位置並簽到」照這個送。
+    let pendingLocation = null;
+    // 全形英數轉半形、拿掉空白、轉大寫：跟後端 Logic.gs 的 cleanCode_ 同一套規則。
+    const cleanCode = value => String(value || '')
+      .replace(/[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
+      .replace(/\s/g, '').toUpperCase();
     const statusLabels = {'準時': 'On time', '遲到': 'Late', '老師補登': 'Marked by teacher', '老師取消': 'Cancelled by teacher', '老師請假': 'Excused'};
     const results = {
       unauthorized: {title: ['請改用東華 Google 帳號', 'Please use your NDHU Google account'], message: ['這支手機現在用的 Google 帳號不是東華的，系統認不出你是誰，所以還沒簽到。', 'This phone is using a Google account that isn’t from NDHU, so we can’t tell who you are. You are not checked in yet.'], tone: 'alert'},
@@ -195,10 +198,10 @@
       wrong: {title: ['QR 過期或簽到碼有誤', 'QR expired or wrong code'], message: ['請重新掃投影幕上的 QR，或在下方輸入 6 碼。', 'Scan the QR on the screen again, or enter the 6-character code below.'], allowManual: true},
       format: {title: ['簽到碼格式不對', 'Invalid code format'], message: ['簽到碼是 6 碼英數字，不分大小寫，不會有 0、O、1、I、L。', 'The code is 6 letters or digits, not case-sensitive, and never uses 0, O, 1, I, or L.'], allowManual: true},
       // 定位簽到（PR #42、Issue #27，QA 第 G 件）：先講清楚再問權限；拿不到或不在範圍內就請他找老師，不自動重試。
-      locationRequired: {title: ['這一場會確認你是否在教室附近', 'This roll call checks that you’re near the classroom'], message: ['按下面的按鈕後，手機會問你是否允許使用位置。位置只用來比對，不會存下來。', 'Tap the button below and your phone will ask to use your location. It’s only compared, never saved.'], locationButton: true},
+      locationRequired: {title: ['這一場會確認你是否在教室附近', 'This roll call checks that you’re near the classroom'], message: ['按下「確認位置並簽到」後，手機會問你是否允許使用位置。位置只用來比對，不會存下來。', 'Tap “Check my location and check in” and your phone will ask to use your location. It’s only compared, never saved.'], locationButton: true, allowManual: true},
       locationPending: {title: ['正在取得你的位置…', 'Getting your location…'], message: ['手機問你的時候，請選允許。', 'When your phone asks, choose Allow.']},
-      locationUnavailable: {title: ['拿不到你的位置', 'Couldn’t get your location'], message: ['可能是沒有允許使用位置，或手機的定位沒有開，這次沒有簽到。請舉手找老師，老師可以在名單上直接幫你標出席。', 'Location may not be allowed, or your phone’s location is off. You’re not checked in. Raise your hand: your teacher can mark you present from the roster.'], tone: 'alert'},
-      outsideClassroom: {title: ['你現在的位置不在教室附近', 'Your location isn’t near the classroom'], message: ['這次沒有簽到。如果你人在教室，請找老師，老師可以在名單上直接幫你標出席。', 'You’re not checked in. If you are in the classroom, talk to your teacher: they can mark you present from the roster.'], tone: 'alert'},
+      locationUnavailable: {title: ['拿不到你的位置', 'Couldn’t get your location'], message: ['可能是沒有允許使用位置，或手機的定位沒有開，這次沒有簽到。請舉手找老師，老師可以在名單上直接幫你標出席。', 'Location may not be allowed, or your phone’s location is off. You’re not checked in. Raise your hand: your teacher can mark you present from the roster.'], tone: 'alert', allowManual: true},
+      outsideClassroom: {title: ['你現在的位置不在教室附近', 'Your location isn’t near the classroom'], message: ['這次沒有簽到。如果你人在教室，請找老師，老師可以在名單上直接幫你標出席。', 'You’re not checked in. If you are in the classroom, talk to your teacher: they can mark you present from the roster.'], tone: 'alert', allowManual: true},
       duplicate: {title: ['你已經簽到了', 'Already checked in'], tone: 'good'},
       cancelled: {title: ['老師已將你這堂改為未到，請當面找老師。', 'Your teacher marked you absent for this class. Please talk to your teacher in person.'], tone: 'alert'},
       excused: {title: ['老師已為你登記請假', 'Your teacher marked you as excused'], message: ['若你已到課需要改為出席，請當面找老師。', 'If you are in class and need to be marked present, please talk to your teacher in person.']},
@@ -248,6 +251,7 @@
         && /^https?:\/\//.test(result.switchUrl);
       byId('switch').hidden = !canSwitch;
       byId('location-go').hidden = !options.locationButton;
+      if (result.kind === 'locationRequired') pendingLocation = {code: result.code, sessionId: result.sessionId};
       if (canSwitch) byId('switch-link').href = result.switchUrl;
       byId('message').replaceChildren(...(parts.length
         ? [bi(parts.map(part => part[0]).join(' '), parts.map(part => part[1]).join(' '))] : []));
@@ -329,7 +333,7 @@
     function scheduleAutoSubmit(event) {
       clearTimeout(autoSubmitTimer);
       if (composing || (event && event.isComposing)) return;
-      const code = byId('code').value.replace(/\s/g, '').toUpperCase();
+      const code = cleanCode(byId('code').value);
       if (code.length === 6 && !byId('submit').disabled) {
         autoSubmitTimer = setTimeout(() => {
           byId('manual').requestSubmit();
@@ -350,53 +354,38 @@
       event.preventDefault();
       clearTimeout(autoSubmitTimer);
       if (byId('submit').disabled) return;
-      const code = byId('code').value.replace(/\s/g, '').toUpperCase();
+      const code = cleanCode(byId('code').value);
       setPending(true);
       try {
-        let location;
-        if (requiresLocation) {
-          showResult({kind: 'locationPending'});
-          location = await currentLocation();
-        }
-        let result = await requestCheckIn(code, location);
-        if (result.kind === 'locationRequired' && !location) {
-          // 頁面打開之後老師才開了要位置的一場：這次送出就是學生按的，直接取位置再送一次。
-          requiresLocation = true;
-          byId('location-note').hidden = false;
-          showResult({kind: 'locationPending'});
-          location = await currentLocation();
-          result = await requestCheckIn(code, location);
-        }
-        await retryCheckIn(code, result, location);
-      } catch (error) {
-        showResult({kind: 'locationUnavailable'});
+        // 一律先不帶位置送；後端比對到要位置的那一場、而且要新記一列，才會回 locationRequired（QA 第 H 輪）。
+        await retryCheckIn(code, await requestCheckIn(code));
       } finally {
         setPending(false);
       }
       if (!byId('manual').hidden) byId('code').select();
     });
 
+    // 「確認位置並簽到」：只綁這一次、在最外層（QA 第 H 輪）。照 pendingLocation 送，按了才問權限；
+    // 拿不到位置或不在範圍內就請他找老師，輸入框還在，可以重新輸入碼。
+    byId('location-go').addEventListener('click', async () => {
+      const target = pendingLocation;
+      if (!target) return;
+      byId('location-go').hidden = true;
+      showResult({kind: 'locationPending'});
+      let location;
+      try {
+        location = await currentLocation();
+      } catch (error) {
+        showResult({kind: 'locationUnavailable'});
+        return;
+      }
+      await retryCheckIn(target.code, await requestCheckIn(target.code, location, target.sessionId), location, target.sessionId);
+    });
+
     const initial = byId('initial-result');
     try {
       const result = JSON.parse(initial.value);
-      requiresLocation = Boolean(result.requiresLocation || result.kind === 'locationRequired');
-      byId('location-note').hidden = !requiresLocation;
-      if (result.kind === 'locationRequired') {
-        // 掃 QR 進來、這一場要位置：先顯示說明與按鈕，學生按了才問權限（只問一次，失敗就請他找老師）。
-        showResult(result);
-        byId('location-go').addEventListener('click', async () => {
-          byId('location-go').hidden = true;
-          showResult({kind: 'locationPending'});
-          let location;
-          try {
-            location = await currentLocation();
-          } catch (error) {
-            showResult({kind: 'locationUnavailable'});
-            return;
-          }
-          retryCheckIn(result.code, await requestCheckIn(result.code, location, result.sessionId), location, result.sessionId);
-        });
-      } else if (canRetry(result)) {
+      if (canRetry(result)) {
         showResult({kind: 'queued'});
         google.script.url.getLocation(location => retryCheckIn(location?.parameter?.k, result));
       } else {
