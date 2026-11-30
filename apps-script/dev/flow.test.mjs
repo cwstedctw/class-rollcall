@@ -1394,4 +1394,5 @@ test('學生掃描已結束的場次時，Student.html 會顯示結束時間（�
   assert.match(html, /result\.kind === 'closed' && result\.closeTime/);
   assert.ok(html.includes('結束時間'), '學生頁少了「結束時間」');
   assert.ok(html.includes('Closed at'), '學生頁少了「Closed at」');
+    assert.doesNotMatch(html, /if \(verified && result\.time\) \{\s*if \(result\.kind === 'closed'/);
 });
