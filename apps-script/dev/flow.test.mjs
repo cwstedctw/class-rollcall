@@ -1678,3 +1678,31 @@ test('QA（PR #18，Issue #33）：中文輸入法組字中滿 6 碼不送出，
   await wait(400);
   assert.equal(el('manual').submitted, 1, '組完字送出一次');
 });
+
+test('老師頁點名名單：顯示已到／未到人數摘要、搜尋框與篩選，並支援手動修改出席狀態', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId, timed(10));
+  scan(gas, 'S0000001', session);
+  let roster = gas.as(TEACHER).call('sessionRoster', session.id);
+  assert.equal(roster.present, 1);
+  assert.equal(roster.total - roster.present, 7);
+
+  // 老師手動修改名單：補登 S0000002、取消 S0000001
+  mark(gas, session, 'S0000002', true);
+  mark(gas, session, 'S0000001', false);
+  roster = gas.as(TEACHER).call('sessionRoster', session.id);
+  assert.equal(roster.present, 1);
+  assert.equal(roster.list.find((p) => p.sid === 'S0000002').present, true);
+  assert.equal(roster.list.find((p) => p.sid === 'S0000001').present, false);
+
+  // 老師頁名單介面含已到／未到人數摘要、搜尋輸入框、狀態篩選與手動修改按鈕（中英並列）
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /id="roster-search"/);
+  assert.match(teacher, /id="roster-summary"/);
+  assert.match(teacher, /搜尋學號或姓名/);
+  assert.match(teacher, /Search ID or name/);
+  assert.match(teacher, /data-roster-filter/);
+  assert.match(teacher, /改為出席/);
+  assert.match(teacher, /改為未到/);
+  assert.match(teacher, /No matching students/);
+});
