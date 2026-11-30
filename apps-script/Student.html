@@ -210,6 +210,11 @@
         const status = String(result.status);
         fields.push(detail(['狀態', 'Status'], statusLabels[status] ? status + ' ' + statusLabels[status] : status));
       }
+      if (result.kind === 'success' && Number.isInteger(result.totalCount)) {
+        const late = Number.isInteger(result.lateCount) ? result.lateCount : 0;
+        fields.push(detail(['累計出席', 'Attendance so far'],
+          result.totalCount + ' 次（遲到 ' + late + ' 次） ' + result.totalCount + ' times (' + late + ' late)'));
+      }
       details.replaceChildren(...fields);
       details.hidden = !fields.length;
     }
