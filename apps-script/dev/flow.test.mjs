@@ -1406,3 +1406,29 @@ test('Issue #24：簽到成功時告訴學生這門課累計出席幾次、其�
   assert.equal(other.totalCount, 1);
   assert.equal(other.lateCount, 1);
 });
+
+test('Issue #24：累計次數照老師最後的決定算——老師取消的那天不算，老師補登的那天算出席、不算遲到', () => {
+  const { gas, bookId } = fresh();
+
+  // 第一天：S0000001 自己簽到，但老師改成未到；S0000002 沒掃，老師幫他補登
+  const day1 = start(gas, bookId, { rotateSec: 0, lateAfterMin: 1 });
+  assert.equal(scan(gas, 'S0000001', day1).kind, 'success');
+  mark(gas, day1, 'S0000001', false);
+  mark(gas, day1, 'S0000002', true);
+  collect(gas, day1);
+
+  // 隔天兩人都遲到簽到
+  gas.setNow(NOW + DAY);
+  const day2 = start(gas, bookId, { rotateSec: 0, lateAfterMin: 1 });
+  gas.advance(60_001);
+
+  const cancelled = scan(gas, 'S0000001', day2);
+  assert.equal(cancelled.kind, 'success');
+  assert.equal(cancelled.totalCount, 1, '老師取消的第一天不算');
+  assert.equal(cancelled.lateCount, 1);
+
+  const toppedUp = scan(gas, 'S0000002', day2);
+  assert.equal(toppedUp.kind, 'success');
+  assert.equal(toppedUp.totalCount, 2, '老師補登的第一天算出席');
+  assert.equal(toppedUp.lateCount, 1, '補登那天不算遲到，只有今天遲到');
+});
