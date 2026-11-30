@@ -1814,3 +1814,11 @@ test('QA（PR #45＋#28）：全班已簽到人數與累計出席共用一次讀
   assert.match(page, /\['累計出席', 'Attendance so far'\]/);
   assert.match(page, /if \(Array\.isArray\(value\)\) description\.append\(bi\(\.\.\.value\)\)/, '累計出席的英文另外標 lang="en"');
 });
+
+test('改善學生簽到頁面的操作提示：頁面要清楚說明需輸入學號及 6 碼驗證碼', () => {
+  const { gas, bookId } = fresh();
+  const session = start(gas, bookId);
+  const student = gas.as(mail('S0000001')).page({ s: session.id, k: session.code });
+  assert.match(student, /請輸入學號/);
+  assert.match(student, /老師提供的 6 碼驗證碼/);
+});
