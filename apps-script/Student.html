@@ -152,7 +152,7 @@
     const results = {
       unauthorized: {title: ['請改用東華 Google 帳號', 'Please use your NDHU Google account'], message: ['這支手機現在用的 Google 帳號不是東華的，系統認不出你是誰，所以還沒簽到。', 'This phone is using a Google account that isn’t from NDHU, so we can’t tell who you are. You are not checked in yet.'], tone: 'alert'},
       closed: {title: ['這場點名已經結束', 'This roll call has closed'], message: ['現在已經不能簽到。需要補登請當面找老師。', 'Check-in is no longer open. If you need to be marked present, talk to your teacher in person.']},
-      stale: {title: ['這個連結是舊的', 'This link is out of date'], message: ['請輸入投影幕上的 6 碼。', 'Enter the 6-character code on the screen.'], allowManual: true},
+      stale: {title: ['這個連結已經過期', 'This check-in link has expired'], message: ['請改為輸入投影幕上的 6 碼，或重新掃描最新 QR。', 'Enter the 6-character code on the screen, or scan the latest QR again.'], allowManual: true},
       wrong: {title: ['QR 過期或簽到碼有誤', 'QR expired or wrong code'], message: ['請重新掃投影幕上的 QR，或在下方輸入 6 碼。', 'Scan the QR on the screen again, or enter the 6-character code below.'], allowManual: true},
       format: {title: ['簽到碼格式不對', 'Invalid code format'], message: ['請輸入 6 碼英數字（不包含 0、O、1、I、L）。', 'Enter the 6-character code on the screen (0, O, 1, I, and L are never used).'], allowManual: true},
       duplicate: {title: ['你已經簽到了', 'Already checked in'], tone: 'good'},

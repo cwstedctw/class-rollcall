@@ -860,8 +860,8 @@ test('第六輪 雙語：學生頁與老師頁的原始碼都同時有中文與�
   }
   for (const [zh, en] of [['開始點名', 'Start roll call'], ['之前的點名', 'Earlier roll calls'],
     ['已簽到', 'Checked in'], ['成績簿即時更新', 'Gradebook live'], ['開始時間', 'Started at'],
-    ['這個連結是舊的', 'This link is out of date']]) {
-    if (zh === '這個連結是舊的') {
+    ['這個連結已經過期', 'This check-in link has expired']]) {
+    if (zh === '這個連結已經過期') {
       assert.ok(student.includes(zh) && student.includes(en), `學生頁少了「${zh}」`);
       continue;
     }
