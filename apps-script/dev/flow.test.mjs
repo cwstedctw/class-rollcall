@@ -1380,3 +1380,11 @@ test('第八輪（立霧複驗 #8）：老師頁「重新開放點名」不經�
   assert.match(teacher, /byId\('custom-duration'\)\.value\.trim\(\) === ''/);
   assert.match(teacher, /custom < 1 \|\| custom > 180/);
 });
+
+
+test('第十輪（老師頁點名結束提示 #4）：點名結束區塊顯示手動補登與名單調整提示', () => {
+  const { gas } = fresh();
+  const teacher = gas.as(TEACHER).page({});
+  assert.match(teacher, /如需手動補登或取消出席，請展開下方名單。/);
+  assert.match(teacher, /To mark or cancel attendance manually, expand the roster below\./);
+});
